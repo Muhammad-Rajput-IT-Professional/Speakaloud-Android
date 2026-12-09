@@ -45,7 +45,7 @@ The script downloads checksum-pinned speech-runtime AARs, builds the APK, runs u
 
 On Windows ARM64, Robolectric's Windows native libraries require an **x64 JDK 21** for tests. Set `SPEAKALOUD_TEST_JAVA_HOME` to that JDK's directory; the script also detects `%LOCALAPPDATA%\Speakaloud\android-tools\test-jdk`. The main Gradle JVM can remain ARM64. `JAVA_HOME` and `ANDROID_HOME` can be set for non-default installations.
 
-The Gradle wrapper can also run `assembleDebug`, `testDebugUnitTest`, and `lintDebug` from `android` after the runtime AARs have been prepared by the script. Generated Gradle outputs are placed beneath the user's Gradle home, avoiding cloud-sync locks in the checkout.
+The Gradle wrapper can also run `assembleDebug`, `testDebugUnitTest`, and `lintDebug` from `android` after the runtime AARs have been prepared by the script. Generated outputs are placed beneath the user's Gradle home to avoid cloud-sync locks when it shares the checkout's drive. Otherwise, standard project build directories are used because Android's test tasks require same-drive paths.
 
 Builds made with a different signing key cannot update an existing installation in place. Keep your signing key stable when distributing your own builds.
 

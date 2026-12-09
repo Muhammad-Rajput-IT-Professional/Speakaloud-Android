@@ -3,10 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android") version "2.2.21" apply false
 }
 
-// Keep generated files out of cloud-sync locks on Windows.
-layout.buildDirectory.set(
-    File(File(gradle.gradleUserHomeDir, "speakaloud-build"), rootDir.absolutePath.hashCode().toUInt().toString(16))
-)
-subprojects {
-    layout.buildDirectory.set(rootProject.layout.buildDirectory.dir(name))
+// Android's test tasks require source/build paths on the same Windows drive.
+val externalBuild = File(File(gradle.gradleUserHomeDir, "speakaloud-build"),
+    rootDir.absolutePath.hashCode().toUInt().toString(16))
+if (externalBuild.toPath().root == rootDir.toPath().root) {
+    layout.buildDirectory.set(externalBuild)
+    subprojects {
+        layout.buildDirectory.set(rootProject.layout.buildDirectory.dir(name))
+    }
 }
