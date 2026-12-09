@@ -19,19 +19,24 @@ internal data class LocalVoice(val choice: VoiceChoice, val model: ModelAsset, v
         // eSpeak's British voice is named "en"; "en-gb" is a language alias, not SetVoiceByName's name.
         get() = if ((choice.engine == "kokoro" && sid >= 7) || "en_GB-" in model.name) "en" else "en-us"
 }
-internal data class ModelAsset(val name: String, val size: Long, val sha256: String)
+internal data class ModelAsset(
+    val name: String, val size: Long, val sha256: String, val release: String = "tts-models",
+)
 
 internal class LocalModels(context: Context, private val client: OkHttpClient) {
     private val root = File(context.noBackupFilesDir, "speech-models")
+    private val assets = context.assets
     private val phonemizer = LocalPhonemizer(context.assets)
     private var native: OfflineTts? = null
     private var loaded: ModelAsset? = null
     private var phonemeData: File? = null
+    private val timing = LocalWordTiming()
+    private var timingReady = false
 
     fun prepare(voice: LocalVoice, session: SpeechSession, status: (String) -> Unit): OfflineTts {
         session.check()
         if (loaded == voice.model && native != null) return native!!
-        release()
+        releaseVoice()
         check(root.isDirectory || root.mkdirs()) { "Cannot create local model directory" }
         // Retire the earlier finite-dictionary frontend: it could omit unfamiliar words/numbers.
         listOf("lexicon-en-us.txt", "lexicon-en-us-kokoro-codepoints-v1.txt").forEach {
@@ -41,6 +46,7 @@ internal class LocalModels(context: Context, private val client: OkHttpClient) {
         val directory = install(voice.model, session, status)
         val modelFile = directory.listFiles()!!.single { it.extension == "onnx" }
         val tokens = File(directory, "tokens.txt").absolutePath
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 2)
         val config = if (voice.choice.engine == "kokoro") {
             OfflineTtsModelConfig(
                 kokoro = OfflineTtsKokoroModelConfig(
@@ -49,14 +55,14 @@ internal class LocalModels(context: Context, private val client: OkHttpClient) {
                     tokens = tokens,
                     lang = voice.phonemizerLanguage,
                 ),
-                numThreads = 2,
+                numThreads = threads,
             )
         } else {
             OfflineTtsModelConfig(
                 vits = OfflineTtsVitsModelConfig(
                     model = modelFile.absolutePath, tokens = tokens,
                 ),
-                numThreads = 2,
+                numThreads = threads,
             )
         }
         status("Loading ${voice.choice.label} locally…")
@@ -70,6 +76,12 @@ internal class LocalModels(context: Context, private val client: OkHttpClient) {
         }
     }
     fun release() {
+        releaseVoice()
+        timing.release()
+        timingReady = false
+    }
+
+    private fun releaseVoice() {
         native?.release()
         native = null
         loaded = null
@@ -93,7 +105,7 @@ internal class LocalModels(context: Context, private val client: OkHttpClient) {
 
     fun delete(voiceId: String) {
         val asset = voices.firstOrNull { it.choice.id == voiceId }?.model ?: error("Unknown local voice")
-        if (loaded == asset) release()
+        if (loaded == asset) releaseVoice()
         val id = asset.name.removeSuffix(".tar.bz2")
         listOf(id, "$id.staging", "${asset.name}.download", "${asset.name}.download.part").forEach {
             val file = File(root, it)
@@ -103,6 +115,18 @@ internal class LocalModels(context: Context, private val client: OkHttpClient) {
 
     fun phonemes(text: String, voice: LocalVoice, session: SpeechSession): Array<IntArray> =
         LocalPhonemizer.phonemize(checkNotNull(phonemeData), text, voice.phonemizerLanguage, session)
+
+    fun wordMarks(
+        samples: FloatArray, sampleRate: Int, chunk: SpeechChunk, voice: LocalVoice,
+        session: SpeechSession, status: (String) -> Unit,
+    ): List<SpeechMark> {
+        if (!timingReady) {
+            status("Installing bundled offline word-highlighting data…")
+            timing.prepare(install(ALIGNMENT, session, status))
+            timingReady = true
+        }
+        return timing.marks(samples, sampleRate, chunk, session) { phonemes(it, voice, session) }
+    }
 
     private fun install(asset: ModelAsset, session: SpeechSession, status: (String) -> Unit): File {
         val id = asset.name.removeSuffix(".tar.bz2")
@@ -201,6 +225,12 @@ internal class LocalModels(context: Context, private val client: OkHttpClient) {
     }
 
     private fun validateContents(dir: File, asset: ModelAsset) {
+        if (asset == ALIGNMENT) {
+            listOf("meta.json", "final.alimdl", "tree", "lda.mat", "phones.txt", "lexicon.txt").forEach {
+                check(File(dir, it).length() > 0) { "Word alignment data missing: $it" }
+            }
+            return
+        }
         val onnx = dir.listFiles()?.filter { it.extension == "onnx" }.orEmpty()
         check(onnx.size == 1 && onnx.single().length() > 1_000_000) { "Model ONNX file missing" }
         check(File(dir, "tokens.txt").length() > 10) { "Model tokens missing" }
@@ -214,7 +244,29 @@ internal class LocalModels(context: Context, private val client: OkHttpClient) {
     ) {
         val part = File(destination.parentFile, "${destination.name}.part")
         session.check()
-        val call = client.newCall(Request.Builder().url("$BASE/${asset.name}").build())
+        if (asset == ALIGNMENT) {
+            try {
+                assets.open(asset.name).use { input ->
+                    FileOutputStream(part).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            session.check()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                        }
+                        output.fd.sync()
+                    }
+                }
+                check(part.length() == asset.size && hash(part, session) == asset.sha256) {
+                    "Bundled word-highlighting data failed integrity verification; reinstall the app"
+                }
+                check(!destination.exists() || destination.delete())
+                check(part.renameTo(destination)) { "Cannot prepare bundled word-highlighting data" }
+            } finally { part.delete() }
+            return
+        }
+        val call = client.newCall(Request.Builder().url("$BASE/${asset.release}/${asset.name}").build())
         session.call = call
         try {
             if (session.cancelled.get()) call.cancel()
@@ -261,7 +313,9 @@ internal class LocalModels(context: Context, private val client: OkHttpClient) {
     }
 
     companion object {
-        private const val BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models"
+        private const val BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
+        private val ALIGNMENT = ModelAsset("english-mfa-v3.0.0.tar.bz2", 48529641,
+            "5c9b19a3011306f58838186eae97fdb73b7af562c1a83dae403bffe9aa789a99", "fa-models")
         private val KOKORO = ModelAsset("kokoro-en-v0_19.tar.bz2", 319625534,
             "912804855a04745fa77a30be545b3f9a5d15c4d66db00b88cbcd4921df605ac7")
         val voices: List<LocalVoice> = buildList {

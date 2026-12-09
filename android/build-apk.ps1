@@ -27,10 +27,17 @@ try {
             Name = 'piper-phonemize-1.6.1.aar'
             Url = 'https://github.com/csukuangfj/piper-phonemize/releases/download/v1.6.1/piper-phonemize-1.6.1.aar'
             Hash = 'E8CF1B31C85A199F3258144BC5C4C23B1CE942C3E5ED7FEA7DD0D4227980E285'
+        },
+        @{
+            Name = 'english-mfa-v3.0.0.tar.bz2'
+            Directory = 'app\src\main\assets'
+            Url = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/fa-models/english-mfa-v3.0.0.tar.bz2'
+            Hash = '5C9B19A3011306F58838186EAE97FDB73B7AF562C1A83DAE403BFFE9AA789A99'
         }
     )
     foreach ($runtime in $runtimes) {
-        $aar = Join-Path $PSScriptRoot "app\libs\$($runtime.Name)"
+        $directory = if ($runtime.Directory) { $runtime.Directory } else { 'app\libs' }
+        $aar = Join-Path $PSScriptRoot "$directory\$($runtime.Name)"
         if (!(Test-Path $aar)) {
             New-Item -ItemType Directory -Force (Split-Path $aar) | Out-Null
             Invoke-WebRequest $runtime.Url -OutFile "$aar.part"
@@ -41,7 +48,7 @@ try {
             Move-Item "$aar.part" $aar
         }
         if ((Get-FileHash $aar -Algorithm SHA256).Hash -ne $runtime.Hash) {
-            throw "Speech runtime checksum mismatch. Remove app\libs\$($runtime.Name) and retry."
+            throw "Speech component checksum mismatch. Remove $aar and retry."
         }
     }
     $tasks = @('assembleDebug')

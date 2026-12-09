@@ -9,7 +9,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class SpeechSession {
-    val audio = SpeechBuffer<PreparedSpeech>(2)
+    val audio = SpeechBuffer<PreparedSpeech>(32) { it.durationMillis }
     val cancelled = AtomicBoolean(false)
     @Volatile var paused = false
     @Volatile var call: Call? = null
@@ -43,6 +43,7 @@ internal class SpeechSession {
 
 internal data class PreparedSpeech(
     val file: File, val chunk: SpeechChunk, val marks: List<SpeechMark>,
+    val durationMillis: Long = 0,
 ) : AutoCloseable {
     override fun close() { file.delete() }
 }

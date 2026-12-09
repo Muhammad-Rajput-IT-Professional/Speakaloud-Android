@@ -89,10 +89,10 @@ class SpeechPlaybackTest {
         val request = SpeechRequest("Prepared next page.", voice, 1.76f, File(directory, "next").apply { mkdirs() })
         request.session.paused = true
         request.audioFinished()
-        field("upcoming").set(controller, request)
+        field("upcoming").set(controller, listOf(request))
         controller.speak(request.text, voice, 1.76f)
         assertSame(request.session, field("current").get(controller))
-        assertNull(field("upcoming").get(controller))
+        assertEquals(emptyList<SpeechRequest>(), field("upcoming").get(controller))
         controller.stop()
         waitUntil { !request.directory.exists() }
     }
@@ -102,7 +102,7 @@ class SpeechPlaybackTest {
         val file = File(request.directory, "queued.mp3").apply { writeText("prepared audio") }
         request.session.audio.put(PreparedSpeech(file, SpeechChunk(request.text, 0), emptyList()))
         request.audioFinished()
-        field("upcoming").set(controller, request)
+        field("upcoming").set(controller, listOf(request))
         controller.stop()
         assertTrue(request.session.cancelled.get())
         assertFalse(file.exists())
@@ -115,13 +115,41 @@ class SpeechPlaybackTest {
                 File(directory, "settings-$index").apply { mkdirs() })
             request.session.paused = true
             request.audioFinished()
-            field("upcoming").set(controller, request)
+            field("upcoming").set(controller, listOf(request))
             controller.speak(request.text, selected, speed)
             assertNotSame(request.session, field("current").get(controller))
             assertTrue(request.session.cancelled.get())
             assertFalse(request.directory.exists())
             controller.stop()
         }
+    }
+
+    @Test fun pageHandoffRetainsSecondPreparedPageAndStopDisposesBoth() {
+        val requests = (1..2).map {
+            SpeechRequest("Prepared page $it.", voice, 1.76f,
+                File(directory, "ahead-$it").apply { mkdirs() }).apply {
+                session.paused = true
+                audioFinished()
+            }
+        }
+        field("upcoming").set(controller, requests)
+        controller.speak(requests[0].text, voice, 1.76f)
+        assertSame(requests[0].session, field("current").get(controller))
+        assertEquals(listOf(requests[1]), field("upcoming").get(controller))
+        controller.stop()
+        waitUntil { requests.none { it.directory.exists() } }
+        assertTrue(requests.all { it.session.cancelled.get() })
+    }
+
+    @Test fun invalidRequestDisposesAllPreparedPages() {
+        val requests = (1..2).map {
+            SpeechRequest("Prepared page $it.", voice, 1f,
+                File(directory, "invalid-$it").apply { mkdirs() }).apply { audioFinished() }
+        }
+        field("upcoming").set(controller, requests)
+        controller.speak("Invalid speed.", voice, Float.NaN)
+        assertEquals(emptyList<SpeechRequest>(), field("upcoming").get(controller))
+        assertTrue(requests.none { it.directory.exists() })
     }
 
     private fun SpeechRequest.audioFinished() {

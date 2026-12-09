@@ -81,7 +81,7 @@ class MainActivity : Activity(), SpeechController.Listener {
     private data class NextPage(
         val document: PdfDocument, val number: Int, val image: CompletableFuture<PageImage>,
     )
-    private var nextPage: NextPage? = null
+    private val nextPages = linkedMapOf<Int, NextPage>()
     private var destroyed = false
     private var previewStatus: ((String) -> Unit)? = null
     private var previewFinished: (() -> Unit)? = null
@@ -750,7 +750,7 @@ class MainActivity : Activity(), SpeechController.Listener {
     private fun loadPage(target: Int, autoRead: Boolean = false) {
         val opened = pdf ?: return
         pdfBusy = true
-        val prepared = nextPage?.takeIf { autoRead && it.document === opened && it.number == target }
+        val prepared = nextPages[target]?.takeIf { autoRead && it.document === opened }
         if (prepared != null) {
             prepared.image.whenComplete { image, error ->
                 if (destroyed || pdf !== opened) return@whenComplete
@@ -758,7 +758,7 @@ class MainActivity : Activity(), SpeechController.Listener {
                     pdfBusy = false
                     return@whenComplete
                 }
-                if (nextPage === prepared) nextPage = null
+                if (nextPages[target] === prepared) nextPages.remove(target)
                 if (error != null) loadPage(target, autoRead)
                 else displayPage(opened, target, image, autoRead)
             }
@@ -812,53 +812,52 @@ class MainActivity : Activity(), SpeechController.Listener {
 
     private fun prepareFollowingPage(voice: VoiceChoice) {
         val opened = pdf ?: return
-        val target = page + 1
-        if (!playing || target >= opened.pageCount) return
-        val existing = nextPage?.takeIf { it.document === opened && it.number == target }
-        if (existing != null) {
-            if (existing.image.isDone && !existing.image.isCompletedExceptionally) {
-                existing.image.getNow(null)?.let { preparePageSpeech(it, voice) }
-            }
-            return
-        }
-        clearFollowingPage()
-        val future = CompletableFuture<PageImage>()
-        nextPage = NextPage(opened, target, future)
+        if (!playing) return
+        val targets = (page + 1..minOf(page + 2, opened.pageCount - 1)).toSet()
+        nextPages.keys.filter { it !in targets }.forEach { recyclePage(nextPages.remove(it)!!) }
         val width = pdfImage.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-        documents.execute {
-            try {
-                if (future.isCancelled) return@execute
-                val image = PageImage(opened.text(target), opened.render(target, width))
-                main.post {
-                    if (destroyed || pdf !== opened || future.isCancelled) {
-                        image.bitmap.recycle()
-                        future.cancel(false)
-                    } else {
-                        try {
-                            preparePageSpeech(image, voice)
-                            future.complete(image)
-                        } catch (error: Exception) {
+        targets.filter { it !in nextPages }.forEach { target ->
+            val future = CompletableFuture<PageImage>()
+            nextPages[target] = NextPage(opened, target, future)
+            documents.execute {
+                try {
+                    if (future.isCancelled) return@execute
+                    val image = PageImage(opened.text(target), opened.render(target, width))
+                    main.post {
+                        if (destroyed || pdf !== opened || future.isCancelled) {
                             image.bitmap.recycle()
-                            future.completeExceptionally(error)
+                            future.cancel(false)
+                        } else {
+                            future.complete(image)
+                            if (playing && selectedVoice?.id == voice.id) preparePageSpeech(voice)
                         }
                     }
+                } catch (error: Exception) {
+                    main.post { future.completeExceptionally(error) }
                 }
-            } catch (error: Exception) {
-                main.post { future.completeExceptionally(error) }
             }
         }
+        preparePageSpeech(voice)
     }
 
-    private fun preparePageSpeech(image: PageImage, voice: VoiceChoice) {
-        val mapped = PdfSpeechText.prepare(image.text, voice.languageTag)
-        val chunks = mapped.chunks(0, speechLocale(voice))
-        val queue = ReadingText.queue(chunks, 0, { mapped.withinSource(it.start, it.end).text }, rules::apply)
-        speech.prepareNext(queue.text, voice, speed)
+    private fun preparePageSpeech(voice: VoiceChoice) {
+        val texts = nextPages.toSortedMap().values
+            .takeWhile { it.image.isDone && !it.image.isCompletedExceptionally }
+            .map { prepared ->
+                val mapped = PdfSpeechText.prepare(prepared.image.getNow(null)!!.text, voice.languageTag)
+                val chunks = mapped.chunks(0, speechLocale(voice))
+                ReadingText.queue(chunks, 0, { mapped.withinSource(it.start, it.end).text }, rules::apply).text
+            }
+        speech.prepareAhead(texts, voice, speed)
     }
 
     private fun clearFollowingPage() {
-        val prepared = nextPage ?: return
-        nextPage = null
+        val unused = nextPages.values.toList()
+        nextPages.clear()
+        unused.forEach(::recyclePage)
+    }
+
+    private fun recyclePage(prepared: NextPage) {
         if (prepared.image.isDone && !prepared.image.isCompletedExceptionally) {
             prepared.image.getNow(null)?.bitmap?.recycle()
         } else prepared.image.cancel(false)

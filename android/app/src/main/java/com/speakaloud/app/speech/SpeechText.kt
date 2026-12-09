@@ -12,13 +12,16 @@ internal data class SpeechMark(val millis: Long, val start: Int, val end: Int)
 internal object SpeechText {
     fun chunksForEngine(text: String, engine: String): List<SpeechChunk> {
         val sentences = BreakIterator.getSentenceInstance(Locale.ROOT).apply { setText(text) }
-        val limit = if (engine == "kokoro" || engine == "piper") 320 else 1800
-        return split(text, limit) { start, maximum ->
-            if (engine == "edge") {
+        val local = engine == "kokoro" || engine == "piper"
+        val limit = if (local) 320 else 1800
+        return split(text, limit, if (local && text.length > limit) 96 else limit) { start, maximum ->
+            if (local && start == 0 && text.length > limit) {
+                sentences.following(start).takeIf { it != BreakIterator.DONE && it <= maximum }
+            } else if (engine == "edge" || local) {
                 if (maximum < text.length) sentences.preceding(maximum + 1)
                     .takeIf { it >= start + limit / 2 } else null
             } else {
-                // Providers without word timings retain sentence-level progress and Skip.
+                // Installed engines may not return word timings.
                 sentences.following(start).takeIf { it != BreakIterator.DONE && it <= maximum }
             }
         }
@@ -28,13 +31,13 @@ internal object SpeechText {
     fun chunks(text: String, limit: Int = 320): List<SpeechChunk> = split(text, limit)
 
     private fun split(
-        text: String, limit: Int, sentenceEnd: ((Int, Int) -> Int?)? = null,
+        text: String, limit: Int, firstLimit: Int = limit, sentenceEnd: ((Int, Int) -> Int?)? = null,
     ): List<SpeechChunk> {
         require(limit >= 2)
         val result = mutableListOf<SpeechChunk>()
         var start = 0
         while (start < text.length) {
-            var end = minOf(start + limit, text.length)
+            var end = minOf(start + if (start == 0) firstLimit else limit, text.length)
             val sentence = if (end < text.length || sentenceEnd != null) sentenceEnd?.invoke(start, end) else null
             if (sentence != null && sentence in start + 1..end) end = sentence
             else if (end < text.length) {

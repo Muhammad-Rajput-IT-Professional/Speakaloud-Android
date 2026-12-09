@@ -38,3 +38,10 @@ https://creativecommons.org/licenses/by/4.0/
 
 Downloaded voice models keep their accompanying license files in the app's
 private model directory. They are not bundled in the APK.
+
+English MFA acoustic alignment model v3.0.0 (CC BY 4.0)
+Montreal Forced Aligner / MontrealCorpusTools, English acoustic model.
+Bundled unchanged for offline word timing; no speech or document data is uploaded.
+https://github.com/MontrealCorpusTools/mfa-models
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/fa-models
+https://creativecommons.org/licenses/by/4.0/

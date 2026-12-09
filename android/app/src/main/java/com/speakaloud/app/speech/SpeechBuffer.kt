@@ -3,7 +3,9 @@ package com.speakaloud.app.speech
 import java.util.ArrayDeque
 import java.util.concurrent.CancellationException
 
-internal class SpeechBuffer<T : AutoCloseable>(private val capacity: Int) {
+internal class SpeechBuffer<T : AutoCloseable>(
+    private val capacity: Int, private val measure: (T) -> Long = { 1L },
+) {
     private val lock = Object()
     private val items = ArrayDeque<T>()
     private var finished = false
@@ -11,6 +13,9 @@ internal class SpeechBuffer<T : AutoCloseable>(private val capacity: Int) {
     private var failure: Throwable? = null
 
     init { require(capacity > 0) }
+
+    val hasCapacity: Boolean get() = synchronized(lock) { !finished && !cancelled && items.size < capacity }
+    val weight: Long get() = synchronized(lock) { items.sumOf(measure) }
 
     fun put(item: T) {
         synchronized(lock) {

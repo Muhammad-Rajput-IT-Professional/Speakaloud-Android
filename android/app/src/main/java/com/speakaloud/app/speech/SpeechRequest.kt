@@ -3,11 +3,16 @@ package com.speakaloud.app.speech
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import android.speech.tts.TextToSpeech
 
 internal class SpeechRequest(
     val text: String, val voice: VoiceChoice, val speed: Float, val directory: File,
 ) {
     val session = SpeechSession()
+    val chunks = SpeechText.chunksForEngine(text, voice.engine)
+    var nextChunk = 0
+    var initialized = false
+    var platform: TextToSpeech? = null
     private val playbackClaimed = AtomicBoolean(false)
     private val participants = AtomicInteger(2)
 

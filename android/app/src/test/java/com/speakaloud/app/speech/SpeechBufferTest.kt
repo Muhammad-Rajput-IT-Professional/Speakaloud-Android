@@ -99,4 +99,20 @@ class SpeechBufferTest {
         buffer.cancel()
         assertEquals(1, prepared.closes.get())
     }
+
+    @Test fun durationBudgetAndCapacityFollowConsumptionAndCancellation() {
+        val buffer = SpeechBuffer<Clip>(2) { 4_000L }
+        val first = Clip()
+        buffer.put(first)
+        buffer.put(Clip())
+        assertEquals(8_000L, buffer.weight)
+        assertFalse(buffer.hasCapacity)
+        assertSame(first, buffer.take())
+        assertEquals(4_000L, buffer.weight)
+        assertTrue(buffer.hasCapacity)
+        first.close()
+        buffer.cancel()
+        assertEquals(0L, buffer.weight)
+        assertFalse(buffer.hasCapacity)
+    }
 }

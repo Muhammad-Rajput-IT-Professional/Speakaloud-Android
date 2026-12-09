@@ -9,7 +9,8 @@ Download **Speakaloud-Android.apk** from [Releases](https://github.com/Muhammad-
 ## Read
 
 - Open a PDF through the app or Android's **Open with** menu. Double-tap a word on the original PDF to start there. Pinch to zoom and drag to scroll.
-- Pages turn automatically while reading. Speech reflows printed lines and prepares upcoming audio/pages to reduce gaps.
+- Pages turn automatically while reading. Speech reflows printed lines and prepares the next two pages and their audio without blocking on a full current-page buffer.
+- Piper and Kokoro highlight individual words using offline acoustic alignment. Very short or unresolved audio uses estimated phoneme-weighted word timing. The approximately 49 MB English alignment package is included in the APK and installed locally on first use; voice models still download separately.
 - For English voices, Arabic script and detected legacy Arabic-font fragments are excluded without removing the English translation. Scanned/image-only pages need OCR.
 - Use Android's **Share** or selected-text **Read aloud** action to send text into Speakaloud.
 - Notes, reading positions and pronunciation rules are saved locally. Playback audio is temporary.
@@ -29,6 +30,8 @@ Open **Voice & language** at the top right. Filter by provider, language/locale 
 
 Piper's **Low**, **Medium**, and **High** describe the upstream model quality tier. **Compact INT8** saves storage and computation; **Full quality** uses the unquantized model. High-quality models generally need more CPU and storage, and each voice's recording/training quality still matters. Search `High` to find the four High-tier choices. Existing compact selections and downloads are retained.
 
+Lookahead is bounded to the current page and two upcoming pages. Very large High-quality models at fast reading speeds can still generate slower than playback on some devices; buffering cannot remove that hardware throughput limit.
+
 **Delete voice model** removes only the selected model download. Kokoro and VCTK speakers share model files, so the confirmation explains that deleting their bundle affects all voices sharing it. **Delete all local models** removes Piper/Kokoro downloads and shared pronunciation data. PDFs, notes, settings, and Android-managed voices are preserved. Deleted models remain in the catalog and can be downloaded again.
 
 ## Build and test on Windows
@@ -41,7 +44,7 @@ Piper's **Low**, **Medium**, and **High** describe the upstream model quality ti
 .\android\build-apk.ps1
 ```
 
-The script downloads checksum-pinned speech-runtime AARs, builds the APK, runs unit tests and Android lint, and exports `dist\Speakaloud-Android.apk`. SDKs, model downloads, AARs, private signing keys, and build outputs are not committed.
+The script downloads checksum-pinned speech-runtime AARs and the bundled English MFA v3.0.0 alignment archive, builds the APK, runs unit tests and Android lint, and exports `dist\Speakaloud-Android.apk`. SDKs, model downloads, AARs, private signing keys, and build outputs are not committed.
 
 On Windows ARM64, Robolectric's Windows native libraries require an **x64 JDK 21** for tests. Set `SPEAKALOUD_TEST_JAVA_HOME` to that JDK's directory; the script also detects `%LOCALAPPDATA%\Speakaloud\android-tools\test-jdk`. The main Gradle JVM can remain ARM64. `JAVA_HOME` and `ANDROID_HOME` can be set for non-default installations.
 
@@ -54,5 +57,7 @@ Builds made with a different signing key cannot update an existing installation 
 The Android source is distributed under GPL-3.0-or-later together with the GPL pronunciation runtime. See `LICENSE` in the repository root and `app\src\main\assets\third_party_notices.txt` in the Android project for component source and license information.
 
 Piper conversions are pinned by size and SHA-256 from the [sherpa-onnx TTS model release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models). Upstream voice documentation and model cards are available in [Piper voices](https://huggingface.co/rhasspy/piper-voices). The 109 VCTK speaker indices follow the [published model configuration](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_GB/vctk/medium/en_GB-vctk-medium.onnx.json), not numeric speaker-name order. VCTK dataset: [University of Edinburgh, CC BY 4.0](https://datashare.ed.ac.uk/handle/10283/3443). Models are downloaded separately and retain their accompanying license files.
+
+Offline word timing uses the bundled, unchanged [English MFA v3.0.0 acoustic alignment package](https://github.com/k2-fsa/sherpa-onnx/releases/tag/fa-models), from [MontrealCorpusTools/mfa-models](https://github.com/MontrealCorpusTools/mfa-models), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Its archive SHA-256 is `5c9b19a3011306f58838186eae97fdb73b7af562c1a83dae403bffe9aa789a99`. The build script downloads it for APK packaging; the archive itself is not committed. Alignment runs entirely on-device.
 
 This repository contains only the Android application, not personal documents, notes or downloaded voice models.

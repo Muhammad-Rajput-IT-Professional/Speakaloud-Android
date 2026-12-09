@@ -6,8 +6,11 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.MediaMetadataRetriever
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
 import android.speech.tts.TextToSpeech
 import com.k2fsa.sherpa.onnx.GenerationConfig
 import okhttp3.OkHttpClient
@@ -89,7 +92,11 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
     private val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
     private var current: SpeechSession? = null
-    private var upcoming: SpeechRequest? = null
+    private var upcoming = emptyList<SpeechRequest>()
+    private var activeRequest: SpeechRequest? = null
+    @Volatile private var generationOrder = emptyList<SpeechRequest>()
+    private val producers = mutableListOf<SpeechRequest>()
+    private val generationQueued = AtomicBoolean(false)
     private var discovery: List<SpeechSession> = emptyList()
     private var discoveryVersion = 0
     private var closed = false
@@ -109,7 +116,7 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
                         if (!session.paused) {
                             focusPaused = true
                             session.paused = true
-                            upcoming?.session?.paused = true
+                            upcoming.forEach { it.session.paused = true }
                             pausePlayer(session)
                             listener.onStatus("Paused: another app needs audio")
                         }
@@ -121,7 +128,8 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
                         focusPaused = false
                         current?.let {
                             it.paused = false
-                            upcoming?.session?.paused = false
+                            upcoming.forEach { it.session.paused = false }
+                            wakeGeneration()
                             try {
                                 startPlayer(it)
                                 listener.onStatus("Resumed")
@@ -195,20 +203,28 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
 
     fun speak(text: String, voice: VoiceChoice, speed: Float) = onMain {
         if (closed) return@onMain
-        val prepared = upcoming?.takeIf { it.matches(text, voice, speed) }
-        if (prepared != null) upcoming = null
-        stopOnMain(null)
-        if (text.isBlank()) {
-            listener.onError("There is no text to read")
+        if (text.isBlank() || !speed.isFinite() || speed !in 0.25f..3f) {
+            stopOnMain(null)
+            listener.onError(if (text.isBlank()) "There is no text to read"
+                else "Speech speed must be between 0.25 and 3.0")
             return@onMain
         }
-        if (!speed.isFinite() || speed !in 0.25f..3f) {
-            listener.onError("Speech speed must be between 0.25 and 3.0")
-            return@onMain
-        }
+        val index = upcoming.indexOfFirst { it.matches(text, voice, speed) }
+        val prepared = upcoming.getOrNull(index)
+        val unused = if (index >= 0) upcoming.take(index) else upcoming
+        upcoming = if (index >= 0) upcoming.drop(index + 1) else emptyList()
+        unused.forEach(::discard)
+        current?.let(::cancel)
+        current = null
+        activeRequest = null
+        updateGenerationOrder()
+        wakeGeneration()
+        if (prepared == null) abandonFocus()
         val request = prepared ?: SpeechRequest(text, voice, speed, File(cache, UUID.randomUUID().toString()))
         val session = request.session
         current = session
+        activeRequest = request
+        updateGenerationOrder()
         listener.onStatus(if (prepared != null) "Continuing reading…" else "Preparing ${voice.label}…")
         request.claimPlayback()
         playback.execute {
@@ -216,6 +232,7 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
                 while (true) {
                     session.awaitResume()
                     val prepared = session.audio.take() ?: break
+                    wakeGeneration()
                     prepared.use {
                         session.awaitResume()
                         play(it.file, it.chunk, it.marks, session)
@@ -223,8 +240,10 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
                 }
                 main.post {
                     if (isCurrent(session)) {
-                        abandonFocus()
+                        if (upcoming.isEmpty()) abandonFocus()
                         current = null
+                        activeRequest = null
+                        updateGenerationOrder()
                         listener.onStatus("Finished")
                         listener.onDone()
                     }
@@ -245,109 +264,183 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
                 request.finished()
             }
         }
-        if (prepared == null) produce(request)
+        if (prepared == null) produce(request) else wakeGeneration()
     }
 
-    fun prepareNext(text: String, voice: VoiceChoice, speed: Float) = onMain {
-        if (closed || text.isBlank() || !speed.isFinite() || speed !in 0.25f..3f) return@onMain
-        if (upcoming?.matches(text, voice, speed) == true) return@onMain
-        discardUpcoming()
-        val request = SpeechRequest(text, voice, speed, File(cache, UUID.randomUUID().toString()))
-        request.session.paused = current?.paused ?: false
-        upcoming = request
-        produce(request)
+    fun prepareNext(text: String, voice: VoiceChoice, speed: Float) =
+        prepareAhead(listOf(text), voice, speed)
+
+    fun prepareAhead(texts: List<String>, voice: VoiceChoice, speed: Float) = onMain {
+        if (closed || !speed.isFinite() || speed !in 0.25f..3f) return@onMain
+        val remaining = upcoming.toMutableList()
+        upcoming = texts.filter { it.isNotBlank() }.take(2).map { text ->
+            val existing = remaining.firstOrNull { it.matches(text, voice, speed) }
+            if (existing != null) {
+                remaining.remove(existing)
+                existing
+            } else SpeechRequest(text, voice, speed, File(cache, UUID.randomUUID().toString())).also {
+                it.session.paused = current?.paused ?: false
+                produce(it)
+            }
+        }
+        remaining.forEach(::discard)
+        updateGenerationOrder()
+        wakeGeneration()
     }
 
     private fun produce(request: SpeechRequest) {
-        val text = request.text
+        worker.execute {
+            producers += request
+            wakeGeneration()
+        }
+    }
+
+    private fun updateGenerationOrder() {
+        generationOrder = listOfNotNull(activeRequest) + upcoming
+    }
+
+    private fun wakeGeneration() {
+        if (worker.isShutdown || !generationQueued.compareAndSet(false, true)) return
+        try {
+            worker.execute {
+                generationQueued.set(false)
+                producers.filter { it.session.cancelled.get() }.toList().forEach { finishProduction(it) }
+                val order = generationOrder
+                val index = SpeechLookahead.next(order.map {
+                    SpeechLookahead.Page(it.session.audio.weight,
+                        it in producers && !it.session.paused && it.session.audio.hasCapacity)
+                }) ?: return@execute
+                produceChunk(order[index])
+                wakeGeneration()
+            }
+        } catch (error: java.util.concurrent.RejectedExecutionException) {
+            generationQueued.set(false)
+            if (!worker.isShutdown) throw error
+        }
+    }
+
+    private fun produceChunk(request: SpeechRequest) {
         val voice = request.voice
         val speed = request.speed
         val directory = request.directory
         val session = request.session
-        worker.execute {
-            var platform: TextToSpeech? = null
-            try {
-                session.check()
+        try {
+            session.check()
+            if (!request.initialized) {
                 check(directory.mkdirs()) { "Cannot create audio cache" }
-                val local = if (voice.engine == "kokoro" || voice.engine == "piper") {
-                    LocalModels.voices.firstOrNull { it.choice.id == voice.id && it.choice.engine == voice.engine }
-                        ?: error("Unknown local voice; reload voices")
-                } else null
-                val native = if (local != null) models.prepare(local, session) { status(session, it) } else null
-                if (voice.engine.startsWith("android:")) {
-                    val pkg = voice.engine.removePrefix("android:")
-                    check(pkg.isNotBlank()) { "Android engine not selected" }
-                    val installed = context.packageManager.queryIntentServices(
-                        Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0,
-                    ).any { it.serviceInfo.packageName == pkg }
-                    check(installed) { "Selected Android speech engine is no longer installed" }
-                    platform = android.open(pkg, session)
-                    val selected = platform.voices.orEmpty().firstOrNull { it.name == voice.id }
-                        ?: error("Selected Android voice is unavailable; reload voices")
-                    check(!selected.isNetworkConnectionRequired) { "Android network voices are disabled; choose Edge explicitly for cloud speech" }
-                    check(platform.setVoice(selected) == TextToSpeech.SUCCESS) { "Android engine rejected selected voice" }
-                    check(platform.setSpeechRate(speed) == TextToSpeech.SUCCESS) { "Android engine rejected speech speed" }
-                    check(platform.voice?.name == selected.name) { "Android engine changed the selected voice" }
-                    status(session, "Using selected installed Android voice")
-                } else check(voice.engine == "edge" || local != null) { "Unknown speech engine" }
-                for (chunk in SpeechText.chunksForEngine(text, voice.engine)) {
-                    session.awaitResume()
-                    val file = File(directory, "${UUID.randomUUID()}.${if (voice.engine == "edge") "mp3" else "wav"}")
-                    var queued = false
-                    try {
-                        val marks = when {
-                            native != null -> {
-                                status(session, "Generating ${voice.label} offline…")
-                                val config = GenerationConfig(
-                                    sid = local!!.sid, speed = speed,
-                                    phonemeCodepoints = models.phonemes(chunk.text, local, session),
-                                )
-                                val generated = native.generateWithConfigAndCallback(
-                                    "", config, nativeSpeechCallback(session),
-                                )
-                                session.check()
-                                check(generated.samples.isNotEmpty()) { "Local model returned no audio for this text" }
-                                check(generated.save(file.absolutePath)) { "Could not save local speech audio" }
-                                emptyList()
-                            }
-                            platform != null -> android.synthesize(platform, chunk, file, session)
-                            else -> {
-                                status(session, "Requesting selected Edge cloud voice…")
-                                edge.synthesize(chunk, voice, speed, file, session)
-                            }
-                        }
+                request.initialized = true
+            }
+            val local = if (voice.engine == "kokoro" || voice.engine == "piper") {
+                LocalModels.voices.firstOrNull { it.choice.id == voice.id && it.choice.engine == voice.engine }
+                    ?: error("Unknown local voice; reload voices")
+            } else null
+            val native = if (local != null) models.prepare(local, session) { status(session, it) } else null
+            if (voice.engine.startsWith("android:") && request.platform == null) {
+                val pkg = voice.engine.removePrefix("android:")
+                check(pkg.isNotBlank()) { "Android engine not selected" }
+                val installed = context.packageManager.queryIntentServices(
+                    Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0,
+                ).any { it.serviceInfo.packageName == pkg }
+                check(installed) { "Selected Android speech engine is no longer installed" }
+                val platform = android.open(pkg, session)
+                request.platform = platform
+                val selected = platform.voices.orEmpty().firstOrNull { it.name == voice.id }
+                    ?: error("Selected Android voice is unavailable; reload voices")
+                check(!selected.isNetworkConnectionRequired) { "Android network voices are disabled; choose Edge explicitly for cloud speech" }
+                check(platform.setVoice(selected) == TextToSpeech.SUCCESS) { "Android engine rejected selected voice" }
+                check(platform.setSpeechRate(speed) == TextToSpeech.SUCCESS) { "Android engine rejected speech speed" }
+                check(platform.voice?.name == selected.name) { "Android engine changed the selected voice" }
+                status(session, "Using selected installed Android voice")
+            } else check(voice.engine == "edge" || local != null || request.platform != null) { "Unknown speech engine" }
+            val platform = request.platform
+            val chunk = request.chunks[request.nextChunk]
+            val file = File(directory, "${UUID.randomUUID()}.${if (voice.engine == "edge") "mp3" else "wav"}")
+            var queued = false
+            try {
+                val generationStart = SystemClock.elapsedRealtime()
+                var duration = 0L
+                val marks = when {
+                    native != null -> {
+                        status(session, "Generating ${voice.label} offline…")
+                        val config = GenerationConfig(
+                            sid = local!!.sid, speed = speed,
+                            phonemeCodepoints = models.phonemes(chunk.text, local, session),
+                        )
+                        val generated = native.generateWithConfigAndCallback(
+                            "", config, nativeSpeechCallback(session),
+                        )
                         session.check()
-                        session.audio.put(PreparedSpeech(file, chunk, marks))
-                        queued = true
-                    } finally {
-                        if (!queued) file.delete()
+                        check(generated.samples.isNotEmpty()) { "Local model returned no audio for this text" }
+                        check(generated.save(file.absolutePath)) { "Could not save local speech audio" }
+                        duration = generated.samples.size * 1000L / generated.sampleRate
+                        val synthesisMillis = SystemClock.elapsedRealtime() - generationStart
+                        val wordMarks = models.wordMarks(generated.samples, generated.sampleRate, chunk, local, session) {
+                            status(session, it)
+                        }
+                        if (com.speakaloud.app.BuildConfig.DEBUG) Log.d("SpeakaloudTiming",
+                            "${voice.engine}: audio=${duration}ms synthesis=${synthesisMillis}ms " +
+                                "alignment=${SystemClock.elapsedRealtime() - generationStart - synthesisMillis}ms " +
+                                "words=${wordMarks.size}")
+                        wordMarks
+                    }
+                    platform != null -> android.synthesize(platform, chunk, file, session)
+                    else -> {
+                        status(session, "Requesting selected Edge cloud voice…")
+                        edge.synthesize(chunk, voice, speed, file, session)
                     }
                 }
-            } catch (_: CancellationException) {
-                session.audio.cancel()
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-                session.audio.cancel()
-            } catch (e: Throwable) {
-                if (e is VirtualMachineError || e is ThreadDeath) throw e
-                session.audio.finish(e)
+                session.check()
+                if (duration == 0L) duration = audioDuration(file, chunk, speed)
+                session.audio.put(PreparedSpeech(file, chunk, marks, duration))
+                queued = true
+                request.nextChunk++
             } finally {
-                session.audio.finish()
-                val tts = platform
-                if (tts != null) main.post {
-                    tts.stop()
-                    tts.shutdown()
-                    if (session.tts === tts) session.tts = null
-                }
-                main.post { if (session.cancelled.get()) releasePlayer(session) }
-                request.finished()
+                if (!queued) file.delete()
+            }
+            if (request.nextChunk == request.chunks.size) finishProduction(request)
+        } catch (_: CancellationException) {
+            session.audio.cancel()
+            finishProduction(request)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            session.audio.cancel()
+            finishProduction(request)
+        } catch (e: Throwable) {
+            if (e is VirtualMachineError || e is ThreadDeath) throw e
+            session.audio.finish(e)
+            finishProduction(request)
+        }
+    }
+
+    private fun finishProduction(request: SpeechRequest) {
+        if (!producers.remove(request)) return
+        val session = request.session
+        session.audio.finish()
+        request.platform?.let { tts ->
+            main.post {
+                tts.stop()
+                tts.shutdown()
+                if (session.tts === tts) session.tts = null
             }
         }
+        main.post { if (session.cancelled.get()) releasePlayer(session) }
+        request.finished()
+    }
+
+    private fun audioDuration(file: File, chunk: SpeechChunk, speed: Float): Long = try {
+        val metadata = MediaMetadataRetriever()
+        try {
+            metadata.setDataSource(file.absolutePath)
+            metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                ?: (chunk.text.length * 65 / speed).toLong().coerceAtLeast(1)
+        } finally { metadata.release() }
+    } catch (_: Exception) {
+        (chunk.text.length * 65 / speed).toLong().coerceAtLeast(1)
     }
 
     fun pause() = onMain {
         if (closed) return@onMain
-        upcoming?.session?.paused = true
+        upcoming.forEach { it.session.paused = true }
         current?.let {
             focusPaused = false
             it.paused = true
@@ -359,7 +452,8 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
 
     fun resume() = onMain {
         if (closed) return@onMain
-        upcoming?.session?.paused = false
+        upcoming.forEach { it.session.paused = false }
+        wakeGeneration()
         current?.let {
             focusPaused = false
             it.paused = false
@@ -420,6 +514,7 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
         discovery = emptyList()
         catalog.shutdownNow()
         worker.execute {
+            producers.toList().forEach(::finishProduction)
             models.release()
             cache.deleteRecursively()
             client.dispatcher.cancelAll()
@@ -465,7 +560,8 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
                             if (!announced) {
                                 announced = true
                                 listener.onStatus("Reading")
-                                listener.onRange(chunk.start, chunk.end)
+                                if (marks.isEmpty()) listener.onRange(chunk.start, chunk.end)
+                                else listener.onRange(marks.first().start, marks.first().end)
                             }
                             val position = player.currentPosition.toLong()
                             while (mark < marks.size && marks[mark].millis <= position) {
@@ -552,16 +648,21 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
         discardUpcoming()
         current?.let(::cancel)
         current = null
+        activeRequest = null
+        updateGenerationOrder()
+        wakeGeneration()
         abandonFocus()
         if (message != null && !closed) listener.onStatus(message)
     }
 
     private fun discardUpcoming() {
-        upcoming?.let {
-            cancel(it.session)
-            it.discardUnplayed()
-        }
-        upcoming = null
+        upcoming.forEach(::discard)
+        upcoming = emptyList()
+    }
+
+    private fun discard(request: SpeechRequest) {
+        cancel(request.session)
+        request.discardUnplayed()
     }
 
     private fun cancel(session: SpeechSession) {

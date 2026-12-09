@@ -25,10 +25,24 @@ class SpeechProtocolTest {
 
     @Test fun providersWithoutWordMarksKeepSentenceLevelProgressWhileBuffering() {
         val text = "First sentence ends here. The next sentence follows. Third sentence."
-        listOf("piper", "kokoro", "android:com.google.android.tts").forEach { engine ->
+        listOf("android:com.google.android.tts").forEach { engine ->
             val chunks = SpeechText.chunksForEngine(text, engine)
             assertEquals(3, chunks.size)
             assertEquals(text, chunks.joinToString("") { it.text })
+        }
+
+    }
+
+    @Test fun localWordTimingsAllowCombiningSentencesWithoutLosingOffsets() {
+        val text = "First sentence ends here. The next sentence follows. Third sentence."
+        listOf("piper", "kokoro").forEach { engine ->
+            assertEquals(listOf(SpeechChunk(text, 0)), SpeechText.chunksForEngine(text, engine))
+            val long = text.repeat(12)
+            val chunks = SpeechText.chunksForEngine(long, engine)
+            assertTrue(chunks.first().text.length <= 96)
+            assertTrue(chunks.all { it.text.length <= 320 })
+            assertEquals(long, chunks.joinToString("") { it.text })
+            chunks.forEach { assertEquals(long.substring(it.start, it.end), it.text) }
         }
     }
 

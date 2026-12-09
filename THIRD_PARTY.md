@@ -12,6 +12,7 @@ Speakaloud Android is distributed under **GPL-3.0-or-later**. See [LICENSE](LICE
 | Okio, Kotlin standard library | Transitive Gradle dependencies | Apache-2.0 | https://github.com/square/okio and https://github.com/JetBrains/kotlin |
 | Apache Commons Compress and its Apache Commons dependencies | Compress 1.27.1 | Apache-2.0 | https://commons.apache.org/proper/commons-compress/ |
 | PdfBox-Android / Apache PDFBox | Android 2.0.27.0 | Apache-2.0 | https://github.com/TomRoush/PdfBox-Android |
+| English MFA acoustic alignment model | 3.0.0 | CC BY 4.0 | https://github.com/MontrealCorpusTools/mfa-models |
 
 The APK includes GPL and Apache license texts and a component notice in `android\app\src\main\assets`.
 
@@ -25,6 +26,12 @@ Each distributed APK release includes these freely downloadable source archives 
 The upstream runtime's `build-android-arm64-v8a.sh`, `build-android-armv7-eabi.sh`, `build-android-x86-64.sh`, `.github` workflows, and `android-aar` project describe rebuilding the native libraries and AAR with the Android NDK and JDK. Its CMake build accepts the eSpeak source ZIP in the source/build directory, avoiding dependence on the source download remaining online. No pronunciation-runtime source modifications are made by this app.
 
 The app's own source and integration/build scripts accompany the same release through the repository tag/source archives. `android\build-apk.ps1` pins the exact upstream AAR checksums used for the APK.
+
+## Bundled offline word timing
+
+The APK includes the unchanged `english-mfa-v3.0.0.tar.bz2` package published at https://github.com/k2-fsa/sherpa-onnx/releases/tag/fa-models. The upstream English MFA acoustic model is from MontrealCorpusTools / Montreal Forced Aligner, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Source model: https://github.com/MontrealCorpusTools/mfa-models/releases/download/acoustic-english_mfa-v3.0.0/english_mfa.zip. The sherpa-onnx package retains the alignment files and pronunciation dictionary; this app makes no changes to that package. Its accompanying README and metadata are retained on extraction.
+
+The archive is 48,529,641 bytes, SHA-256 `5c9b19a3011306f58838186eae97fdb73b7af562c1a83dae403bffe9aa789a99`. The build script downloads and verifies it before packaging. It is not a voice model, requires no runtime download, and does not send audio or text to a service.
 
 ## Separately downloaded voices
 

@@ -3,6 +3,7 @@
 .idea/
 local.properties
 app/libs/*.aar
+app/src/main/assets/english-mfa-*.tar.bz2
 **/build/
 *.apk
 *.jks
