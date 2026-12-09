@@ -17,7 +17,8 @@ internal class SpeechRequest(
     private val participants = AtomicInteger(2)
 
     fun matches(text: String, voice: VoiceChoice, speed: Float) =
-        this.text == text && this.voice.id == voice.id && this.voice.engine == voice.engine && this.speed == speed
+        this.text == text && this.voice.id == voice.id && this.voice.engine == voice.engine &&
+            this.speed == speed && !session.audio.failed
 
     fun claimPlayback() { check(playbackClaimed.compareAndSet(false, true)) }
 

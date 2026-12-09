@@ -386,7 +386,12 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
                     platform != null -> android.synthesize(platform, chunk, file, session)
                     else -> {
                         status(session, "Requesting selected Edge cloud voice…")
-                        edge.synthesize(chunk, voice, speed, file, session)
+                        edge.synthesize(chunk, voice, speed, file, session) { message ->
+                            main.post {
+                                if (isCurrent(session) && !session.paused &&
+                                    (!session.startedPlayback || session.player == null)) listener.onStatus(message)
+                            }
+                        }
                     }
                 }
                 session.check()

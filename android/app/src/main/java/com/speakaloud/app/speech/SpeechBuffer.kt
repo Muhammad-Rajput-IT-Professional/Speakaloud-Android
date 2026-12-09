@@ -16,6 +16,7 @@ internal class SpeechBuffer<T : AutoCloseable>(
 
     val hasCapacity: Boolean get() = synchronized(lock) { !finished && !cancelled && items.size < capacity }
     val weight: Long get() = synchronized(lock) { items.sumOf(measure) }
+    val failed: Boolean get() = synchronized(lock) { failure != null }
 
     fun put(item: T) {
         synchronized(lock) {

@@ -10,6 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -18,10 +19,13 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
-internal class EdgeSpeech(private val client: OkHttpClient) {
+internal class EdgeSpeech(
+    private val client: OkHttpClient, private val sockets: WebSocket.Factory = client,
+) {
     @Volatile private var skewSeconds = 0L
 
     fun voices(session: SpeechSession): List<VoiceChoice> {
@@ -61,11 +65,13 @@ internal class EdgeSpeech(private val client: OkHttpClient) {
 
     fun synthesize(
         chunk: SpeechChunk, voice: VoiceChoice, speed: Float, output: File, session: SpeechSession,
+        onRetry: (String) -> Unit = {},
     ): List<SpeechMark> {
         require(voice.id.startsWith("Microsoft Server Speech Text to Speech Voice (") && voice.id.endsWith(")")) {
             "Invalid Edge voice; reload voices"
         }
-        repeat(2) { attempt ->
+        var clockAdjusted = false
+        repeat(4) { attempt ->
             val failure = AtomicReference<Throwable>()
             val retryDate = AtomicReference<String>()
             val complete = CountDownLatch(1)
@@ -74,11 +80,12 @@ internal class EdgeSpeech(private val client: OkHttpClient) {
             var audioBytes = 0L
             var cursor = 0
             val marks = mutableListOf<SpeechMark>()
-            fun fail(message: String) {
-                failure.compareAndSet(null, IllegalStateException(message))
+            fun fail(error: Throwable) {
+                failure.compareAndSet(null, error)
                 finished = true
                 complete.countDown()
             }
+            fun fail(message: String) = fail(IllegalStateException(message))
             val request = headers("$WSS/edge/v1?TrustedClientToken=${EdgeToken.TRUSTED_CLIENT}" +
                 "&ConnectionId=${uuid()}&${token()}")
                 .header("Origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold")
@@ -86,7 +93,7 @@ internal class EdgeSpeech(private val client: OkHttpClient) {
                 .header("Cache-Control", "no-cache").build()
             session.check()
             val stream = FileOutputStream(output)
-            val socket = try { client.newWebSocket(request, object : WebSocketListener() {
+            val socket = try { sockets.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (session.cancelled.get()) { webSocket.cancel(); return }
                     val timestamp = timestamp()
@@ -96,10 +103,14 @@ internal class EdgeSpeech(private val client: OkHttpClient) {
                     val ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'>" +
                         "<voice name='${SpeechText.xml(voice.id)}'><prosody pitch='+0Hz' rate='$rateString' volume='+0%'>" +
                         "${SpeechText.xml(chunk.text)}</prosody></voice></speak>"
-                    webSocket.send("X-Timestamp:$timestamp\r\nContent-Type:application/json; charset=utf-8\r\n" +
+                    val configured = webSocket.send("X-Timestamp:$timestamp\r\nContent-Type:application/json; charset=utf-8\r\n" +
                         "Path:speech.config\r\n\r\n$config\r\n")
-                    webSocket.send("X-RequestId:${uuid()}\r\nContent-Type:application/ssml+xml\r\n" +
+                    val sent = configured && webSocket.send("X-RequestId:${uuid()}\r\nContent-Type:application/ssml+xml\r\n" +
                         "X-Timestamp:${timestamp}Z\r\nPath:ssml\r\n\r\n$ssml")
+                    if (!sent) {
+                        synchronized(lock) { fail(ConnectionFailure("Edge connection interrupted before sending audio", true)) }
+                        webSocket.cancel()
+                    }
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -164,17 +175,33 @@ internal class EdgeSpeech(private val client: OkHttpClient) {
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    try {
+                        synchronized(lock) {
+                            if (finished) return
+                            if (response?.code == 403) retryDate.set(response.header("Date"))
+                            val certificateFailure = t is javax.net.ssl.SSLPeerUnverifiedException ||
+                                t is javax.net.ssl.SSLHandshakeException && t.cause is java.security.cert.CertificateException
+                            val transient = response?.code in listOf(408, 429, 500, 502, 503, 504) ||
+                                response == null && t is IOException && !certificateFailure
+                            fail(ConnectionFailure("Edge connection failed${response?.let { ": HTTP ${it.code}" }
+                                ?: if (certificateFailure) "; secure connection could not be verified" else "; check your network"}",
+                                transient, t))
+                        }
+                    } finally { response?.close() }
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                     synchronized(lock) {
-                        if (finished) return
-                        if (response?.code == 403) retryDate.set(response.header("Date"))
-                        fail("Edge connection failed${response?.let { ": HTTP ${it.code}" } ?: "; check your network"}")
+                        if (!finished) fail(ConnectionFailure(
+                            "Edge connection closed before complete audio was received", code !in listOf(1003, 1008)))
                     }
-                    response?.close()
+                    webSocket.close(1000, null)
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     synchronized(lock) {
-                        if (!finished) fail("Edge connection closed before complete audio was received")
+                        if (!finished) fail(ConnectionFailure(
+                            "Edge connection closed before complete audio was received", code !in listOf(1003, 1008)))
                     }
                 }
             }) } catch (e: Throwable) {
@@ -183,17 +210,39 @@ internal class EdgeSpeech(private val client: OkHttpClient) {
             }
             session.socket = socket
             if (session.cancelled.get()) socket.cancel()
+            var succeeded = false
+            var retryDelay = 0L
             try {
-                waitFor(complete, session, 90, "Edge speech timed out")
-                val date = retryDate.get()
-                if (attempt == 0 && date != null && adjustClock(date)) return@repeat
+                try {
+                    waitFor(complete, session, 90, "Edge speech timed out")
+                } catch (error: IllegalStateException) {
+                    if (error.message != "Edge speech timed out") throw error
+                    throw ConnectionFailure("Edge speech timed out", true, error)
+                }
                 failure.get()?.let { throw it }
                 synchronized(lock) { stream.flush() }
+                succeeded = true
                 return synchronized(lock) { marks.sortedBy { it.millis } }
+            } catch (error: ConnectionFailure) {
+                session.check()
+                val corrected = !clockAdjusted && retryDate.get()?.let(::adjustClock) == true
+                if (corrected) clockAdjusted = true
+                if (!corrected && !error.retryable) throw error
+                if (attempt == 3) throw IOException(
+                    "Edge could not reconnect. Check your internet connection and press Read to resume.", error)
+                retryDelay = if (corrected) 0 else 1000L shl attempt
             } finally {
                 synchronized(lock) { finished = true; stream.close() }
                 socket.cancel()
                 session.socket = null
+                if (!succeeded) output.delete()
+            }
+            session.check()
+            onRetry("Reconnecting selected Edge voice… (${attempt + 1}/3)")
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(retryDelay)
+            while (System.nanoTime() < deadline) {
+                session.check()
+                Thread.sleep(40)
             }
         }
         error("Edge rejected the speech request; reload voices and retry")
@@ -216,6 +265,8 @@ internal class EdgeSpeech(private val client: OkHttpClient) {
         .header("Cookie", "muid=${uuid().uppercase(Locale.ROOT)};")
 
     companion object {
+        private class ConnectionFailure(message: String, val retryable: Boolean, cause: Throwable? = null) :
+            IOException(message, cause)
         private const val HTTPS = "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud"
         private const val WSS = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud"
         private fun uuid() = UUID.randomUUID().toString().replace("-", "")

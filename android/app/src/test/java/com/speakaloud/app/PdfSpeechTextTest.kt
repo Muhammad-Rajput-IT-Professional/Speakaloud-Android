@@ -18,10 +18,10 @@ class PdfSpeechTextTest {
         assertEquals(source.replace("\r\n", " "), prepared.withinSource(chunks[0].start, chunks[0].end).text)
     }
 
-    @Test fun englishSkipsArabicWithoutRemovingTransliteratedNamesOrAccents() {
+    @Test fun englishSkipsArabicAndFoldsAccentsWithoutRemovingTransliteratedNames() {
         val source = "Al-Hasan \u0627\u0644\u0639\u0631\u0628\u064a\u0629 and caf\u00e9 remain."
         val prepared = PdfSpeechText.prepare(page(source), "en-GB")
-        assertEquals("Al-Hasan and caf\u00e9 remain.", prepared.text)
+        assertEquals("Al-Hasan and cafe remain.", prepared.text)
         val start = prepared.text.indexOf("remain")
         val range = prepared.sourceRanges(start, start + 6).single()
         assertEquals("remain", source.substring(range.first, range.last + 1))
@@ -36,6 +36,34 @@ class PdfSpeechTextTest {
         assertEquals("English continues inside the same sentence.", prepared.text)
         assertEquals(1, prepared.chunks(locale = Locale.US).size)
         assertTrue(prepared.sourceRanges().none { damaged.first in it })
+    }
+
+    @Test fun englishFoldsPrecomposedAndCombiningDiacriticsAndKeepsOriginalWordRanges() {
+        val source = "\uD83D\uDE00 Mu\u1E25ammad and Muh\u0323ammad: \u1E24a\u1E0Drat \u1E63\u0101\u1E25ib."
+        val prepared = PdfSpeechText.prepare(page(source), "en-US")
+        assertEquals("\uD83D\uDE00 Muhammad and Muhammad: Hadrat sahib.", prepared.text)
+        var from = 0
+        listOf("Mu\u1E25ammad", "Muh\u0323ammad").forEach { original ->
+            val spoken = prepared.text.indexOf("Muhammad", from)
+            val range = prepared.sourceRanges(spoken, spoken + 8).single()
+            assertEquals(original, source.substring(range.first, range.last + 1))
+            from = spoken + 8
+        }
+        val dot = source.indexOf('\u0323')
+        val h = prepared.text.indexOf("Muhammad", prepared.text.indexOf("Muhammad") + 1) + 2
+        assertEquals((dot - 1)..dot, prepared.sourceRanges(h, h + 1).single())
+    }
+
+    @Test fun englishFoldsLigaturesAndStrokedLatinButPreservesPunctuationAndOtherLanguages() {
+        val source = "caf\u00E9, \uFB01ne \u0141\u00F3d\u017A, \u00C6sir, \u00DF, \u0127. Don't pay 12.5%!"
+        val prepared = PdfSpeechText.prepare(page(source), "en-GB")
+        assertEquals("cafe, fine Lodz, AEsir, ss, h. Don't pay 12.5%!", prepared.text)
+        val ligature = prepared.text.indexOf("fine")
+        val range = prepared.sourceRanges(ligature, ligature + 2).single()
+        assertEquals("\uFB01", source.substring(range.first, range.last + 1))
+        listOf("fr-FR", "ar-SA", null).forEach {
+            assertEquals(source, PdfSpeechText.prepare(page(source), it).text)
+        }
     }
 
     @Test fun arabicAndUnknownVoicesKeepArabicText() {

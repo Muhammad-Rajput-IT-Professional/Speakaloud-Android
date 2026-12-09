@@ -152,6 +152,19 @@ class SpeechPlaybackTest {
         assertTrue(requests.none { it.directory.exists() })
     }
 
+    @Test fun failedPreloadIsReplacedInsteadOfReplayingItsCachedNetworkFailure() {
+        val request = SpeechRequest("Prepared next page.", voice, 1.76f,
+            File(directory, "failed-ahead").apply { mkdirs() })
+        request.session.audio.finish(java.io.IOException("Temporary connection loss"))
+        request.finished()
+        field("upcoming").set(controller, listOf(request))
+        controller.prepareAhead(listOf(request.text), voice, 1.76f)
+        val replaced = field("upcoming").get(controller) as List<*>
+        assertNotSame(request, replaced.single())
+        assertTrue(request.session.cancelled.get())
+        assertFalse(request.directory.exists())
+    }
+
     private fun SpeechRequest.audioFinished() {
         session.audio.finish()
         finished()

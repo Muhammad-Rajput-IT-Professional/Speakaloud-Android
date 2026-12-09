@@ -1,6 +1,7 @@
 package com.speakaloud.app
 
 import java.util.Locale
+import java.text.Normalizer
 
 class PdfSpeechText private constructor(
     val text: String,
@@ -53,8 +54,16 @@ class PdfSpeechText private constructor(
             var index = 0
             while (index < page.text.length) {
                 val cp = page.text.codePointAt(index)
-                val count = Character.charCount(cp)
+                var count = Character.charCount(cp)
                 val type = Character.getType(cp)
+                val latin = english && Character.UnicodeScript.of(cp) == Character.UnicodeScript.LATIN
+                if (latin) {
+                    while (index + count < page.text.length && !excluded[index + count]) {
+                        val next = page.text.codePointAt(index + count)
+                        if (!isMark(next) || isArabic(next)) break
+                        count += Character.charCount(next)
+                    }
+                }
                 when {
                     excluded[index] || english && isArabic(cp) -> { space = true; removed = true }
                     cp == 0xAD || type == Character.FORMAT.toInt() -> Unit
@@ -72,10 +81,12 @@ class PdfSpeechText private constructor(
                             starts += ends.last()
                             ends += ends.last()
                         }
-                        for (j in 0 until count) {
-                            text.append(page.text[index + j])
-                            starts += index + j
-                            ends += index + j + 1
+                        val spoken = page.text.substring(index, index + count)
+                            .let { if (latin) foldLatin(it) else it }
+                        for (j in spoken.indices) {
+                            text.append(spoken[j])
+                            starts += if (latin) index else index + j
+                            ends += if (latin) index + count else index + j + 1
                         }
                         space = false
                         lineBreak = false
@@ -90,5 +101,25 @@ class PdfSpeechText private constructor(
         internal fun isArabic(cp: Int): Boolean = Character.UnicodeScript.of(cp) == Character.UnicodeScript.ARABIC ||
             cp in 0x0600..0x06FF || cp in 0x0750..0x077F || cp in 0x08A0..0x08FF ||
             cp in 0xFB50..0xFDFF || cp in 0xFE70..0xFEFF
+
+        private fun isMark(cp: Int) = when (Character.getType(cp)) {
+            Character.NON_SPACING_MARK.toInt(), Character.COMBINING_SPACING_MARK.toInt(),
+            Character.ENCLOSING_MARK.toInt() -> true
+            else -> false
+        }
+
+        private fun foldLatin(value: String): String = buildString {
+            Normalizer.normalize(value, Normalizer.Form.NFKD).codePoints().forEach { cp ->
+                if (!isMark(cp)) append(when (cp) {
+                    0x00C6 -> "AE"; 0x00E6 -> "ae"; 0x0152 -> "OE"; 0x0153 -> "oe"
+                    0x00D8 -> "O"; 0x00F8 -> "o"; 0x0141 -> "L"; 0x0142 -> "l"
+                    0x0110, 0x00D0 -> "D"; 0x0111, 0x00F0 -> "d"
+                    0x0126 -> "H"; 0x0127 -> "h"; 0x0131 -> "i"
+                    0x00DE -> "TH"; 0x00FE -> "th"; 0x00DF -> "ss"; 0x1E9E -> "SS"
+                    0x014A -> "NG"; 0x014B -> "ng"
+                    else -> String(Character.toChars(cp))
+                })
+            }
+        }
     }
 }

@@ -11,8 +11,8 @@ android {
         applicationId = "com.speakaloud.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.0-preview.3"
+        versionCode = 4
+        versionName = "1.0.0-preview.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

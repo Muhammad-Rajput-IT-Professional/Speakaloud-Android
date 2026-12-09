@@ -12,6 +12,8 @@ Download **Speakaloud-Android.apk** from [Releases](https://github.com/Muhammad-
 - Pages turn automatically while reading. Speech reflows printed lines and prepares the next two pages and their audio without blocking on a full current-page buffer.
 - Piper and Kokoro highlight individual words using offline acoustic alignment. Very short or unresolved audio uses estimated phoneme-weighted word timing. The approximately 49 MB English alignment package is included in the APK and installed locally on first use; voice models still download separately.
 - For English voices, Arabic script and detected legacy Arabic-font fragments are excluded without removing the English translation. Scanned/image-only pages need OCR.
+- English PDF speech folds Latin diacritics and ligatures to ordinary letters (for example, `ḥ` to `h`, `ā` to `a`), while preserving the original PDF and highlight positions. Other voice languages retain their accents.
+- Edge reconnects automatically after temporary connection loss, with up to three cancellation-aware retries. Incomplete audio is discarded before retrying; permanent service or certificate errors are not bypassed.
 - Use Android's **Share** or selected-text **Read aloud** action to send text into Speakaloud.
 - Notes, reading positions and pronunciation rules are saved locally. Playback audio is temporary.
 
