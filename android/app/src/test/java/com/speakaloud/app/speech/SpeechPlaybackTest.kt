@@ -1,0 +1,157 @@
+package com.speakaloud.app.speech
+
+import android.content.Context
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowMediaPlayer
+import org.robolectric.shadows.util.DataSource
+import java.io.File
+import java.lang.reflect.InvocationTargetException
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class SpeechPlaybackTest {
+    private lateinit var controller: SpeechController
+    private lateinit var directory: File
+    private val worker = Executors.newSingleThreadExecutor()
+    private val session = SpeechSession().apply { paused = true }
+    private val voice = VoiceChoice("test", "Test voice", "edge")
+
+    @Before fun setup() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        directory = File(context.cacheDir, "playback-regression").apply { mkdirs() }
+        controller = SpeechController(context, object : SpeechController.Listener {
+            override fun onStatus(message: String) = Unit
+            override fun onRange(start: Int, end: Int) = Unit
+            override fun onDone() = Unit
+            override fun onError(message: String) = Unit
+        })
+        field("current").set(controller, session)
+    }
+
+    @After fun cleanup() {
+        controller.close()
+        worker.shutdownNow()
+        directory.deleteRecursively()
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Test fun releasingReadyFlagAfterLongPlaybackDoesNotRestartPreparationTimeout() {
+        val playback = play("long.mp3")
+        waitUntil { session.playerReady }
+        Thread.sleep(100)
+        val player = session.player!!
+        session.playerReady = false
+        Thread.sleep(120)
+        assertFalse("A prepared clip must not time out during its completion callback", playback.isDone)
+        shadowOf(player).invokeCompletionListener()
+        playback.get(2, TimeUnit.SECONDS)
+    }
+
+    @Test fun audioThatActuallyNeverPreparesStillTimesOut() {
+        val playback = play("unprepared.mp3", delay = 60_000)
+        waitUntil { session.player != null }
+        val failure = assertThrows(java.util.concurrent.ExecutionException::class.java) {
+            playback.get(2, TimeUnit.SECONDS)
+        }
+        assertTrue(failure.cause!!.message!!.contains("preparation timed out"))
+    }
+
+    @Test fun lateCompletionFromOldClipCannotReleaseFollowingPlayer() {
+        val first = play("first.mp3")
+        waitUntil { session.playerReady }
+        val oldPlayer = session.player!!
+        val oldCompletion = shadowOf(oldPlayer).onCompletionListener
+        oldCompletion.onCompletion(oldPlayer)
+        first.get(2, TimeUnit.SECONDS)
+        val second = play("second.mp3")
+        waitUntil { session.playerReady }
+        val currentPlayer = session.player!!
+        oldCompletion.onCompletion(oldPlayer)
+        assertSame(currentPlayer, session.player)
+        assertTrue(session.playerReady)
+        shadowOf(currentPlayer).invokeCompletionListener()
+        second.get(2, TimeUnit.SECONDS)
+    }
+
+    @Test fun pageHandoffUsesPreparedSessionInsteadOfStartingAnotherSynthesisRequest() {
+        val request = SpeechRequest("Prepared next page.", voice, 1.76f, File(directory, "next").apply { mkdirs() })
+        request.session.paused = true
+        request.audioFinished()
+        field("upcoming").set(controller, request)
+        controller.speak(request.text, voice, 1.76f)
+        assertSame(request.session, field("current").get(controller))
+        assertNull(field("upcoming").get(controller))
+        controller.stop()
+        waitUntil { !request.directory.exists() }
+    }
+
+    @Test fun stoppingDisposesNextPageEvenIfItsPlaybackNeverStarted() {
+        val request = SpeechRequest("Prepared next page.", voice, 1.76f, File(directory, "next").apply { mkdirs() })
+        val file = File(request.directory, "queued.mp3").apply { writeText("prepared audio") }
+        request.session.audio.put(PreparedSpeech(file, SpeechChunk(request.text, 0), emptyList()))
+        request.audioFinished()
+        field("upcoming").set(controller, request)
+        controller.stop()
+        assertTrue(request.session.cancelled.get())
+        assertFalse(file.exists())
+        assertFalse(request.directory.exists())
+    }
+
+    @Test fun changingVoiceOrSpeedDiscardsPreparedPageInsteadOfPlayingOldSettings() {
+        listOf(voice.copy(id = "another voice") to 1.76f, voice to 2f).forEachIndexed { index, (selected, speed) ->
+            val request = SpeechRequest("Prepared next page.", voice, 1.76f,
+                File(directory, "settings-$index").apply { mkdirs() })
+            request.session.paused = true
+            request.audioFinished()
+            field("upcoming").set(controller, request)
+            controller.speak(request.text, selected, speed)
+            assertNotSame(request.session, field("current").get(controller))
+            assertTrue(request.session.cancelled.get())
+            assertFalse(request.directory.exists())
+            controller.stop()
+        }
+    }
+
+    private fun SpeechRequest.audioFinished() {
+        session.audio.finish()
+        finished()
+    }
+
+    private fun field(name: String) = SpeechController::class.java.getDeclaredField(name).apply { isAccessible = true }
+
+    private fun play(name: String, delay: Int = 0): Future<*> {
+        val file = File(directory, name).apply { writeText("audio fixture") }
+        ShadowMediaPlayer.addMediaInfo(DataSource.toDataSource(file.absolutePath),
+            ShadowMediaPlayer.MediaInfo(60_000, delay))
+        val method = SpeechController::class.java.declaredMethods.single { it.name == "play" }.apply { isAccessible = true }
+        return worker.submit {
+            try {
+                method.invoke(controller, file, SpeechChunk("A sentence.", 0), emptyList<SpeechMark>(), session,
+                    TimeUnit.MILLISECONDS.toNanos(20))
+            } catch (error: InvocationTargetException) {
+                throw error.targetException
+            }
+        }
+    }
+
+    private fun waitUntil(condition: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+        while (!condition()) {
+            check(System.nanoTime() < deadline) { "Timed out waiting for test playback" }
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(2)
+        }
+    }
+}

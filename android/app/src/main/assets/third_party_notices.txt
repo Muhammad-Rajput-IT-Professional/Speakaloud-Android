@@ -1,0 +1,40 @@
+Speakaloud Android - GPL-3.0-or-later
+https://github.com/Muhammad-Rajput-IT-Professional/Speakaloud-Android
+License: https://www.gnu.org/licenses/gpl-3.0.html
+
+Speech and document components
+
+sherpa-onnx (Apache-2.0)
+https://github.com/k2-fsa/sherpa-onnx
+
+piper-phonemize and its eSpeak NG pronunciation runtime (GPL-3.0-or-later)
+https://github.com/csukuangfj/piper-phonemize/tree/v1.6.1
+https://github.com/espeak-ng/espeak-ng
+GPL license: https://www.gnu.org/licenses/gpl-3.0.html
+
+The Android source, build scripts and pinned component downloads are in the
+android directory of the Speakaloud-Android repository. The release includes
+corresponding pronunciation-runtime source. Runtime build scripts are in the
+upstream source's build-android-*.sh and android-aar directories.
+
+OkHttp 4.12.0 and Okio (Apache-2.0)
+https://github.com/square/okhttp/tree/parent-4.12.0
+https://github.com/square/okio
+
+Apache Commons Compress 1.27.1 (Apache-2.0)
+https://commons.apache.org/proper/commons-compress/
+
+PdfBox-Android 2.0.27.0 and Apache PDFBox (Apache-2.0)
+https://github.com/TomRoush/PdfBox-Android
+https://pdfbox.apache.org/
+
+Piper model conversions (downloaded separately):
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models
+Upstream model cards and individual model licenses:
+https://huggingface.co/rhasspy/piper-voices
+VCTK 0.92 dataset (CC BY 4.0), University of Edinburgh:
+https://datashare.ed.ac.uk/handle/10283/3443
+https://creativecommons.org/licenses/by/4.0/
+
+Downloaded voice models keep their accompanying license files in the app's
+private model directory. They are not bundled in the APK.

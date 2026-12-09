@@ -1,0 +1,58 @@
+# Speakaloud Android
+
+A standalone Android tablet reader for PDFs and shared text, with direct PDF highlighting and online or offline speech.
+
+## Install
+
+Download **Speakaloud-Android.apk** from [Releases](https://github.com/Muhammad-Rajput-IT-Professional/Speakaloud-Android/releases), open it on your Android device, and allow installation from the app used to open the APK. Android 8.0 or newer is required. The preview APK is developer/debug signed.
+
+## Read
+
+- Open a PDF through the app or Android's **Open with** menu. Double-tap a word on the original PDF to start there. Pinch to zoom and drag to scroll.
+- Pages turn automatically while reading. Speech reflows printed lines and prepares upcoming audio/pages to reduce gaps.
+- For English voices, Arabic script and detected legacy Arabic-font fragments are excluded without removing the English translation. Scanned/image-only pages need OCR.
+- Use Android's **Share** or selected-text **Read aloud** action to send text into Speakaloud.
+- Notes, reading positions and pronunciation rules are saved locally. Playback audio is temporary.
+
+## Voices
+
+Open **Voice & language** at the top right. Filter by provider, language/locale or gender, and search by voice name or quality. Tap a voice to select it; the picker stays open.
+
+**Test voice** plays a fixed English sample at normal speed without moving your document cursor. Local previews download the selected model if needed. **Stop test** or **Done** stops preview playback.
+
+| Provider | Availability |
+| --- | --- |
+| Edge | Cloud voices; internet required. Reading text or the preview sample is sent to Microsoft's speech service. No personal API key is required. |
+| Google / Samsung / other installed Android engines | Installed, non-network voices exposed by the engine. Availability depends on the device and downloaded Android language data. Gender is shown as "Not provided" when Android supplies no gender metadata. |
+| Kokoro | Eight English voices sharing one approximately 320 MB download; subsequent synthesis is offline. |
+| Piper | 137 English choices: six existing Compact INT8 options, 22 full-precision Medium/High variants, and 109 speakers in one VCTK Medium pack. Downloads range from approximately 21 MB to 116 MB. |
+
+Piper's **Low**, **Medium**, and **High** describe the upstream model quality tier. **Compact INT8** saves storage and computation; **Full quality** uses the unquantized model. High-quality models generally need more CPU and storage, and each voice's recording/training quality still matters. Search `High` to find the four High-tier choices. Existing compact selections and downloads are retained.
+
+**Delete voice model** removes only the selected model download. Kokoro and VCTK speakers share model files, so the confirmation explains that deleting their bundle affects all voices sharing it. **Delete all local models** removes Piper/Kokoro downloads and shared pronunciation data. PDFs, notes, settings, and Android-managed voices are preserved. Deleted models remain in the catalog and can be downloaded again.
+
+## Build and test on Windows
+
+1. Install Android Studio with Android SDK Platform 35 and Build Tools 35.0.0, plus JDK 21.
+2. Clone this repository and open its `android` directory in Android Studio.
+3. From the repository root, run:
+
+```powershell
+.\android\build-apk.ps1
+```
+
+The script downloads checksum-pinned speech-runtime AARs, builds the APK, runs unit tests and Android lint, and exports `dist\Speakaloud-Android.apk`. SDKs, model downloads, AARs, private signing keys, and build outputs are not committed.
+
+On Windows ARM64, Robolectric's Windows native libraries require an **x64 JDK 21** for tests. Set `SPEAKALOUD_TEST_JAVA_HOME` to that JDK's directory; the script also detects `%LOCALAPPDATA%\Speakaloud\android-tools\test-jdk`. The main Gradle JVM can remain ARM64. `JAVA_HOME` and `ANDROID_HOME` can be set for non-default installations.
+
+The Gradle wrapper can also run `assembleDebug`, `testDebugUnitTest`, and `lintDebug` from `android` after the runtime AARs have been prepared by the script. Generated Gradle outputs are placed beneath the user's Gradle home, avoiding cloud-sync locks in the checkout.
+
+Builds made with a different signing key cannot update an existing installation in place. Keep your signing key stable when distributing your own builds.
+
+## Components and model sources
+
+The Android source is distributed under GPL-3.0-or-later together with the GPL pronunciation runtime. See `LICENSE` in the repository root and `app\src\main\assets\third_party_notices.txt` in the Android project for component source and license information.
+
+Piper conversions are pinned by size and SHA-256 from the [sherpa-onnx TTS model release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models). Upstream voice documentation and model cards are available in [Piper voices](https://huggingface.co/rhasspy/piper-voices). The 109 VCTK speaker indices follow the [published model configuration](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_GB/vctk/medium/en_GB-vctk-medium.onnx.json), not numeric speaker-name order. VCTK dataset: [University of Edinburgh, CC BY 4.0](https://datashare.ed.ac.uk/handle/10283/3443). Models are downloaded separately and retain their accompanying license files.
+
+This repository contains only the Android application, not personal documents, notes or downloaded voice models.

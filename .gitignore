@@ -1,0 +1,15 @@
+.idea/
+.vscode/
+**/.gradle/
+**/.kotlin/
+**/build/
+**/local.properties
+android/app/libs/*.aar
+dist/
+*.apk
+*.aab
+*.jks
+*.keystore
+.env
+.env.*
+*.pdf
