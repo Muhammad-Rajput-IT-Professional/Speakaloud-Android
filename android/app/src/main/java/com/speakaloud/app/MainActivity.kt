@@ -82,6 +82,7 @@ class MainActivity : Activity(), SpeechController.Listener {
         val document: PdfDocument, val number: Int, val image: CompletableFuture<PageImage>,
     )
     private val nextPages = linkedMapOf<Int, NextPage>()
+    private val visiblePageLoads = mutableSetOf<Int>()
     private var destroyed = false
     private var previewStatus: ((String) -> Unit)? = null
     private var previewFinished: (() -> Unit)? = null
@@ -187,10 +188,19 @@ class MainActivity : Activity(), SpeechController.Listener {
         scroll = ScrollView(this).apply { isFillViewport = true }
         pdfImage = PdfPageView(this).apply {
             visibility = View.GONE
+            continuous = prefs.getBoolean("continuousPdf", false)
             onWordDoubleTap = { offset ->
                 if (!pdfBusy) readFromCursor(offset)
             }
             onResolutionChanged = { width -> renderZoom(width) }
+            onPageTurn = { direction -> changePage(page + direction) }
+            onVisiblePageChanged = { target ->
+                pdf?.let { opened ->
+                    stopReading()
+                    activateDisplayedPage(opened, target, pageText, false, restoreCursor = false)
+                    prepareVisiblePages()
+                }
+            }
         }
         editor = EditText(this).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -791,24 +801,55 @@ class MainActivity : Activity(), SpeechController.Listener {
     }
 
     private fun displayPage(opened: PdfDocument, target: Int, image: PageImage, autoRead: Boolean) {
+        pdfImage.setPage(image.text, image.bitmap, target)
+        activateDisplayedPage(opened, target, image.text, autoRead)
+        prepareVisiblePages()
+    }
+
+    private fun activateDisplayedPage(
+        opened: PdfDocument, target: Int, text: PdfPageText, autoRead: Boolean, restoreCursor: Boolean = true,
+    ) {
         page = target
         pdfBusy = false
         heading.text = pdfFile!!.nameWithoutExtension.substringBeforeLast('-')
         pageLabel.text = "${page + 1} / ${opened.pageCount}"
         val savedPage = prefs.getInt("pdfPage:${pdfFile!!.name}", -1)
-        pdfCursor = if (!autoRead && savedPage == target)
-            prefs.getInt("pdfCursor:${pdfFile!!.name}", 0).coerceIn(0, image.text.text.length) else 0
-        pdfImage.setPage(image.text, image.bitmap)
+        pdfCursor = if (restoreCursor && !autoRead && savedPage == target)
+            prefs.getInt("pdfCursor:${pdfFile!!.name}", 0).coerceIn(0, text.text.length) else 0
         if (pdfCursor > 0) pdfImage.highlight(pdfCursor, pdfCursor + 1)
         prefs.edit().putString("pdfFile", pdfFile!!.name).putInt("pdfPage", page)
             .putInt("pdfPage:${pdfFile!!.name}", page).apply()
-        onStatus(if (image.text.text.isBlank()) "No selectable text on this page. Scanned PDFs need OCR."
-            else "Double-tap any word to read here. Pinch to zoom; drag to scroll.")
+        onStatus(if (text.text.isBlank()) "No selectable text on this page. Scanned PDFs need OCR."
+            else if (pdfImage.continuous) "Continuous PDF. Scroll through pages; double-tap a word to read."
+            else "Double-tap a word to read. Swipe up/down to turn pages; pinch to zoom.")
         if (autoRead && playing) {
-            pdfSpeech = PdfSpeechText.prepare(image.text, selectedVoice?.languageTag)
+            pdfSpeech = PdfSpeechText.prepare(text, selectedVoice?.languageTag)
             readChunks = pdfSpeech.chunks(0, selectedVoice?.let { speechLocale(it) } ?: Locale.getDefault())
             chunkIndex = 0
             selectedVoice?.let { speakChunk(it) }
+        }
+    }
+
+    private fun prepareVisiblePages() {
+        val opened = pdf ?: return
+        if (!pdfImage.continuous) return
+        val generation = pdfGeneration
+        val width = pdfImage.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        (maxOf(0, page - 2)..minOf(opened.pageCount - 1, page + 2)).forEach { target ->
+            if (pdfImage.hasPage(target) || !visiblePageLoads.add(target)) return@forEach
+            documents.execute {
+                try {
+                    val text = opened.text(target)
+                    val bitmap = opened.render(target, width)
+                    main.post {
+                        if (generation == pdfGeneration) visiblePageLoads.remove(target)
+                        if (destroyed || pdf !== opened || generation != pdfGeneration) bitmap.recycle()
+                        else pdfImage.addPage(target, text, bitmap)
+                    }
+                } catch (_: Exception) {
+                    main.post { if (generation == pdfGeneration) visiblePageLoads.remove(target) }
+                }
+            }
         }
     }
 
@@ -867,6 +908,7 @@ class MainActivity : Activity(), SpeechController.Listener {
 
     private fun closePdf() {
         clearFollowingPage()
+        visiblePageLoads.clear()
         pdfGeneration++
         val old = pdf
         pdf = null
@@ -897,7 +939,7 @@ class MainActivity : Activity(), SpeechController.Listener {
     private fun readerMenu() {
         AlertDialog.Builder(this).setTitle("Speakaloud").setItems(arrayOf(
             "Open document", "Library", "Notes", "Voice & language", "Reading speed",
-            "PDF contents", "Go to page", "Fit PDF width", "More tools"
+            "PDF contents", "Go to page", "Fit PDF width", "PDF viewing mode", "More tools"
         )) { _, which ->
             when (which) {
                 0 -> pickDocument()
@@ -908,9 +950,21 @@ class MainActivity : Activity(), SpeechController.Listener {
                 5 -> showContents()
                 6 -> goToPage()
                 7 -> pdfImage.fitWidth()
-                8 -> more()
+                8 -> choosePdfMode()
+                9 -> more()
             }
         }.show()
+    }
+
+    private fun choosePdfMode() {
+        AlertDialog.Builder(this).setTitle("PDF viewing mode")
+            .setSingleChoiceItems(arrayOf("Single page (swipe to turn)", "Continuous scrolling"),
+                if (pdfImage.continuous) 1 else 0) { dialog, which ->
+                pdfImage.continuous = which == 1
+                prefs.edit().putBoolean("continuousPdf", pdfImage.continuous).apply()
+                prepareVisiblePages()
+                dialog.dismiss()
+            }.setNegativeButton("Cancel", null).show()
     }
 
     private fun showContents() {

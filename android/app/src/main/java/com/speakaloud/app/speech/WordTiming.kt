@@ -12,6 +12,16 @@ internal object WordTiming {
             chunk.start + it.range.first, chunk.start + it.range.last + 1)
     }.toList()
 
+    fun isWordLevel(chunk: SpeechChunk, marks: List<SpeechMark>): Boolean {
+        val words = words(chunk)
+        if (marks.size != words.size) return false
+        if (marks.zipWithNext().any { (a, b) -> a.millis >= b.millis || a.end > b.start }) return false
+        return words.zip(marks).all { (word, mark) ->
+            mark.millis >= 0 && mark.start >= chunk.start && mark.end <= chunk.start + chunk.text.length &&
+                mark.start <= word.start && mark.end >= word.end
+        }
+    }
+
     fun marks(words: List<Word>, times: List<Interval>, duration: Float): List<SpeechMark> {
         if (words.size != times.size || times.any {
                 !it.start.isFinite() || !it.end.isFinite() || it.start < 0 || it.end < it.start ||

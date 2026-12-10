@@ -9,13 +9,15 @@ Download **Speakaloud-Android.apk** from [Releases](https://github.com/Muhammad-
 ## Read
 
 - Open a PDF through the app or Android's **Open with** menu. Double-tap a word on the original PDF to start there. Pinch to zoom and drag to scroll.
+- In single-page mode, a large upward swipe turns to the next page; a downward swipe goes back. Zoomed pages still pan normally. Choose **Menu > PDF viewing mode > Continuous scrolling** to scroll through stacked pages instead. The viewing mode is remembered, and only nearby page images are kept in memory.
 - Pages turn automatically while reading. Speech reflows printed lines and prepares the next two pages and their audio without blocking on a full current-page buffer.
 - Edge audio is prepared independently for each of those three pages, so a slow request or reconnect cannot block the other pages. Lookahead includes the audio still playing and rolls forward at each page turn; local model synthesis remains serialized.
-- Piper and Kokoro highlight individual words using offline acoustic alignment. Very short or unresolved audio uses estimated phoneme-weighted word timing. The approximately 49 MB English alignment package is included in the APK and installed locally on first use; voice models still download separately.
+- Piper and Kokoro highlight individual words using offline acoustic alignment. Installed Android engines, including Samsung, use the same local alignment for English speech when their native timings are missing or sentence-level. Very short or unresolved audio uses estimated phoneme-weighted word timing. The approximately 49 MB English alignment package is included in the APK and installed locally on first use; voice models still download separately.
 - For English voices, Arabic script and detected legacy Arabic-font fragments are excluded without removing the English translation. Scanned/image-only pages need OCR.
 - English PDF speech folds Latin diacritics and ligatures to ordinary letters (for example, `ḥ` to `h`, `ā` to `a`), while preserving the original PDF and highlight positions. Other voice languages retain their accents.
 - Edge reconnects automatically after temporary connection loss, with up to three cancellation-aware retries. Incomplete audio is discarded before retrying; permanent service or certificate errors are not bypassed.
 - English PDF reading skips stray symbols from damaged Arabic font encodings, including tiny Unicode maps and accidental Latin-looking glyph pairs. Genuine English punctuation and hashtags remain readable; the original PDF is unchanged.
+- Mixed English/Arabic lines retain per-word English geometry even when PDF extraction reorders the Arabic. Highlights use one translucent overlay so overlapping text boxes cannot build up into opaque orange.
 - On phones and short windows, voice filters and model controls scroll independently while the voice list retains most of the available space. Selecting a provider that does not report gender (such as installed Samsung/Google engines) clears unsupported gender filters instead of hiding its voices.
 - Voice selection is saved by both engine and voice ID, so identical Google and Samsung voice IDs cannot select or check the wrong provider after reopening the app.
 - Use Android's **Share** or selected-text **Read aloud** action to send text into Speakaloud.

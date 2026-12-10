@@ -135,6 +135,16 @@ internal class AndroidSpeech(private val context: Context, private val main: Han
     }
 }
 
+internal fun androidWordMarks(
+    chunk: SpeechChunk, nativeMarks: List<SpeechMark>, session: SpeechSession,
+    align: () -> List<SpeechMark>,
+): List<SpeechMark> {
+    session.check()
+    val marks = if (WordTiming.isWordLevel(chunk, nativeMarks)) nativeMarks else align()
+    session.check()
+    return marks
+}
+
 internal fun androidVoiceChoice(name: String, locale: Locale, pkg: String, label: String) = VoiceChoice(
     name, "$label · ${locale.toLanguageTag()} · $name", "android:$pkg",
     provider = voiceProviderLabel("android:$pkg", label), languageTag = locale.toLanguageTag(),

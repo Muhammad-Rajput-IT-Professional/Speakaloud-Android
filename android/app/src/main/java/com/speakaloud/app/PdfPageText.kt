@@ -49,6 +49,9 @@ object PositionedPdfText {
         val fontRuns = mutableListOf<Pair<IntRange, Map<String, String>>>()
         val checkedFonts = mutableSetOf<String>()
         val arabicFontHints = mutableSetOf<String>()
+        data class ReorderedGlyph(val value: String, val font: String, val bounds: RectF)
+        data class ReorderedRun(val start: Int, val text: String, val glyphs: List<ReorderedGlyph>)
+        val reordered = mutableListOf<ReorderedRun>()
         val stripper = object : PDFTextStripper() {
             override fun writeString(text: String, positions: MutableList<TextPosition>) {
                 val start = output.buffer.length
@@ -61,13 +64,9 @@ object PositionedPdfText {
                 }
                 val values = positions.map { Normalizer.normalize(it.unicode, Normalizer.Form.NFKC) }
                 if (values.joinToString("") != text) {
-                    fontRuns += (start until start + text.length) to byFont.mapValues { (_, items) ->
-                        items.joinToString("") { it.unicode }
-                    }
-                    // PDFBox may reorder RTL text or normalize ligatures. Preserve its logical word and its full geometry.
-                    val box = RectF()
-                    positions.forEach { box.union(bounds(it, crop.width, crop.height, rotation)) }
-                    if (!box.isEmpty) glyphs += PdfWord(start, start + text.length, box)
+                    reordered += ReorderedRun(start, text, positions.mapIndexed { i, position ->
+                        ReorderedGlyph(values[i], position.font.name, bounds(position, crop.width, crop.height, rotation))
+                    })
                     return
                 }
                 var offset = start
@@ -87,6 +86,37 @@ object PositionedPdfText {
         }
         stripper.writeText(document, output)
         val text = output.toString()
+        val arabicFonts = arabicFonts(fontSamples, arabicFontHints)
+        val excluded = fontRuns.filter { (_, fonts) -> isArabicRun(fonts, arabicFonts) }.map { it.first }.toMutableList()
+        reordered.forEach { run ->
+            val safe = run.glyphs.filter { it.font !in arabicFonts }
+            val characters = safe.flatMap { glyph -> glyph.value.map { it to glyph.bounds } }
+            val mapping = orderedMapping(characters.map { it.first }.joinToString(""), run.text)
+            if (run.glyphs.any { it.font in arabicFonts } && mapping != null) {
+                val mapped = mapping.map { it.second }.toSet()
+                mapping.forEach { (source, target) ->
+                    glyphs += PdfWord(run.start + target, run.start + target + 1, characters[source].second)
+                }
+                val arabicBounds = RectF()
+                run.glyphs.filter { it.font in arabicFonts }.forEach { arabicBounds.union(it.bounds) }
+                run.text.indices.filter { it !in mapped }.forEach { index ->
+                    excluded += run.start + index..run.start + index
+                    if (!run.text[index].isWhitespace()) {
+                        glyphs += PdfWord(run.start + index, run.start + index + 1, arabicBounds)
+                    }
+                }
+            } else {
+                val box = RectF()
+                run.glyphs.forEach { box.union(it.bounds) }
+                if (!box.isEmpty) glyphs += PdfWord(run.start, run.start + run.text.length, box)
+                if (isArabicRun(run.glyphs.groupBy { it.font }.mapValues { (_, items) ->
+                    items.joinToString("") { it.value }
+                }, arabicFonts)) {
+                    excluded += run.start until run.start + run.text.length
+                }
+            }
+        }
+        glyphs.sortBy { it.start }
         var glyphIndex = 0
         val words = Regex("\\S+").findAll(text).mapNotNull { match ->
             val start = match.range.first
@@ -100,10 +130,36 @@ object PositionedPdfText {
             }
             if (box.isEmpty) null else PdfWord(start, end, box)
         }.toList()
-        val arabicFonts = arabicFonts(fontSamples, arabicFontHints)
-        val excluded = fontRuns.filter { (_, fonts) -> isArabicRun(fonts, arabicFonts) }.map { it.first }
         return PdfPageText(text, if (sideways) crop.height else crop.width,
             if (sideways) crop.width else crop.height, words, excluded)
+    }
+
+    // RTL normalization reorders the Arabic but leaves the surrounding English in source order.
+    private fun orderedMapping(source: String, target: String): List<Pair<Int, Int>>? {
+        if (source.length.toLong() * target.length > 1_000_000) return null
+        fun matches(a: Char, b: Char) = a == b || (a == '(' && b == ')') || (a == ')' && b == '(')
+        val lengths = Array(source.length + 1) { IntArray(target.length + 1) }
+        for (i in source.indices.reversed()) for (j in target.indices.reversed()) {
+            lengths[i][j] = if (matches(source[i], target[j])) 1 + lengths[i + 1][j + 1]
+                else maxOf(lengths[i + 1][j], lengths[i][j + 1])
+        }
+        val result = mutableListOf<Pair<Int, Int>>()
+        var i = 0
+        var j = 0
+        while (i < source.length && j < target.length) {
+            if (matches(source[i], target[j])) { result += i++ to j++ }
+            else if (lengths[i + 1][j] > lengths[i][j + 1]) i++ else j++
+        }
+        val matched = result.map { it.first }.toSet()
+        val used = result.map { it.second }.toMutableSet()
+        source.indices.filter { it !in matched && !source[it].isWhitespace() && !source[it].isLetterOrDigit() }
+            .forEach { index ->
+                target.indices.firstOrNull { it !in used && matches(source[index], target[it]) }?.let {
+                    result += index to it
+                    used += it
+                }
+            }
+        return result.takeIf { source.indices.all { !source[it].isLetterOrDigit() || it in matched } }
     }
 
     internal fun arabicFonts(samples: Map<String, List<String>>, hints: Set<String> = emptySet()): Set<String> =

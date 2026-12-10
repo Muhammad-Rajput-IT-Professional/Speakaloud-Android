@@ -64,7 +64,9 @@ data class LocalModelInfo(
  *
  * Speed is a finite multiplier in 0.25..3.0. Pause/resume preserves the decoded audio position for
  * every engine (Android engines synthesize to WAV first). Ranges use UTF-16 indices in the original
- * input: timed words for Edge/supporting Android engines, otherwise the currently playing chunk.
+ * input: timed words for Edge and local voices; Android keeps native word timings when available,
+ * otherwise its WAV is aligned offline using the bundled English acoustic model. Alignment and
+ * local synthesis share the serial worker; first use installs bundled timing/pronunciation data.
  * Native inference can finish its current bounded chunk after stop, but cannot play or emit events.
  */
 class SpeechController(context: Context, private val listener: Listener) : AutoCloseable {
@@ -406,7 +408,15 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
                                 "words=${wordMarks.size}")
                         wordMarks
                     }
-                    platform != null -> android.synthesize(platform, chunk, file, session)
+                    platform != null -> {
+                        val nativeMarks = android.synthesize(platform, chunk, file, session)
+                        androidWordMarks(chunk, nativeMarks, session) {
+                            status(session, "Aligning Android speech words offline…")
+                            models.wordMarks(file, chunk,
+                                platform.voice?.locale?.toLanguageTag() ?: voice.languageTag ?: "en-US",
+                                session) { status(session, it) }
+                        }
+                    }
                     else -> {
                         status(session, "Requesting selected Edge cloud voice…")
                         edge.synthesize(chunk, voice, speed, file, session) { message ->

@@ -24,6 +24,169 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class PdfInteractionTest {
+    @Test fun reorderedInlineArabicKeepsEnglishNumbersSymbolsAndIndividualWordGeometry() {
+        PDFBoxResourceLoader.init(ApplicationProvider.getApplicationContext())
+        PDDocument().use { document ->
+            val page = PDPage()
+            document.addPage(page)
+            val cmap = document.document.createCOSStream().apply {
+                createOutputStream().use {
+                    it.write(("""
+                        /CIDInit /ProcSet findresource begin
+                        12 dict begin begincmap
+                        /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+                        /CMapName /MixedArabic def /CMapType 2 def
+                        1 begincodespacerange <00> <ff> endcodespacerange
+                        2 beginbfchar <01> <0627> <02> <0628> endbfchar
+                        endcmap CMapName currentdict /CMap defineresource pop end end
+                    """).trimIndent().toByteArray(Charsets.US_ASCII))
+                }
+            }
+            val legacy = PDType1Font(COSDictionary(PDType1Font.HELVETICA.cosObject).apply {
+                setName(COSName.BASE_FONT, "MixedArabic")
+                setInt(COSName.FIRST_CHAR, 1)
+                setInt(COSName.LAST_CHAR, 154)
+                setItem(COSName.TO_UNICODE, cmap)
+            })
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.newLineAtOffset(25f, 700f)
+                stream.setFont(PDType1Font.HELVETICA, 12f)
+                stream.showText("English says, ")
+                val name = page.resources.add(legacy).name
+                @Suppress("DEPRECATION")
+                stream.appendRawCommands("/$name 12 Tf <01022a340102> Tj\n")
+                stream.setFont(PDType1Font.HELVETICA, 12f)
+                stream.showText(" (Keep 4 * 6 and C#.)")
+                stream.endText()
+            }
+            val extracted = PositionedPdfText.extract(document, 0)
+            val prepared = PdfSpeechText.prepare(extracted, "en-US")
+            assertTrue(prepared.text, prepared.text.contains("English says,"))
+            assertTrue(prepared.text, prepared.text.contains("Keep 4 * 6 and C#."))
+            assertEquals(1, prepared.text.count { it == '*' })
+            assertEquals(1, prepared.text.count { it == '4' })
+            val english = extracted.words.first { extracted.text.substring(it.start, it.end) == "English" }
+            val says = extracted.words.first { extracted.text.substring(it.start, it.end).startsWith("says") }
+            assertTrue(english.bounds.right <= says.bounds.left)
+            assertTrue(PdfSpeechText.prepare(extracted, "ar-SA").text.contains('*'))
+        }
+    }
+
+    @Test fun largeVerticalSwipesTurnSinglePagesButSmallOrHorizontalDragsDoNot() {
+        val view = PdfPageView(ApplicationProvider.getApplicationContext())
+        view.layout(0, 0, 500, 800)
+        view.setPage(PdfPageText("", 500f, 1000f, emptyList()),
+            Bitmap.createBitmap(500, 1000, Bitmap.Config.ARGB_8888), 3)
+        val turns = mutableListOf<Int>()
+        view.onPageTurn = { turns += it }
+        fun swipe(startX: Float, startY: Float, endX: Float, endY: Float, time: Long) {
+            listOf(
+                MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, startX, startY, 0),
+                MotionEvent.obtain(time, time + 160, MotionEvent.ACTION_MOVE, endX, endY, 0),
+                MotionEvent.obtain(time, time + 200, MotionEvent.ACTION_UP, endX, endY, 0),
+            ).forEach { view.onTouchEvent(it); it.recycle() }
+        }
+        swipe(250f, 700f, 250f, 100f, 1000)
+        swipe(250f, 100f, 250f, 700f, 2000)
+        swipe(250f, 400f, 250f, 350f, 3000)
+        swipe(50f, 700f, 450f, 100f, 4000)
+        assertEquals(listOf(1, -1), turns)
+        view.clear()
+    }
+
+    @Test fun continuousScrollingCannotSkipAnUnloadedNeighborAndRecyclesDistantPages() {
+        val view = PdfPageView(ApplicationProvider.getApplicationContext())
+        view.layout(0, 0, 500, 800)
+        view.continuous = true
+        val text = PdfPageText("", 500f, 1000f, emptyList())
+        val first = Bitmap.createBitmap(500, 1000, Bitmap.Config.ARGB_8888)
+        view.setPage(text, first, 0)
+        view.addPage(2, text, Bitmap.createBitmap(500, 1000, Bitmap.Config.ARGB_8888))
+        fun scroll(time: Long) {
+            listOf(
+                MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, 250f, 750f, 0),
+                MotionEvent.obtain(time, time + 150, MotionEvent.ACTION_MOVE, 250f, -250f, 0),
+                MotionEvent.obtain(time, time + 200, MotionEvent.ACTION_UP, 250f, -250f, 0),
+            ).forEach { view.onTouchEvent(it); it.recycle() }
+        }
+        scroll(1000)
+        assertEquals(0, view.pageNumber)
+        view.addPage(1, text, Bitmap.createBitmap(500, 1000, Bitmap.Config.ARGB_8888))
+        scroll(2000)
+        assertEquals(1, view.pageNumber)
+        scroll(3000)
+        assertEquals(2, view.pageNumber)
+        view.addPage(3, text, Bitmap.createBitmap(500, 1000, Bitmap.Config.ARGB_8888))
+        scroll(4000)
+        assertEquals(3, view.pageNumber)
+        assertTrue(first.isRecycled)
+        view.clear()
+    }
+
+    @Test fun continuousPagesScrollBothDirectionsAndDoubleTapUsesVisiblePageOffsets() {
+        val view = PdfPageView(ApplicationProvider.getApplicationContext())
+        view.layout(0, 0, 500, 800)
+        view.continuous = true
+        val word = PdfWord(0, 4, RectF(100f, 100f, 160f, 120f))
+        val text = PdfPageText("Word", 500f, 1000f, listOf(word))
+        val first = Bitmap.createBitmap(500, 1000, Bitmap.Config.ARGB_8888)
+        val second = Bitmap.createBitmap(500, 1000, Bitmap.Config.ARGB_8888)
+        view.setPage(text, first, 3)
+        view.addPage(4, text, second)
+        val selected = mutableListOf<Int>()
+        view.onVisiblePageChanged = { selected += it }
+        var turns = 0
+        view.onPageTurn = { turns++ }
+        var offset = -1
+        view.onWordDoubleTap = { offset = it }
+        fun event(action: Int, time: Long, down: Long, x: Float, y: Float) {
+            MotionEvent.obtain(down, time, action, x, y, 0).let { view.onTouchEvent(it); it.recycle() }
+        }
+        event(MotionEvent.ACTION_DOWN, 1000, 1000, 250f, 750f)
+        event(MotionEvent.ACTION_MOVE, 1150, 1000, 250f, -250f)
+        event(MotionEvent.ACTION_UP, 1200, 1000, 250f, -250f)
+        assertEquals(4, view.pageNumber)
+        assertEquals(listOf(4), selected)
+        assertFalse(first.isRecycled)
+        val box = view.screenBounds(word.bounds)
+        event(MotionEvent.ACTION_DOWN, 2000, 2000, box.centerX(), box.centerY())
+        event(MotionEvent.ACTION_UP, 2040, 2000, box.centerX(), box.centerY())
+        event(MotionEvent.ACTION_DOWN, 2130, 2130, box.centerX(), box.centerY())
+        event(MotionEvent.ACTION_UP, 2170, 2130, box.centerX(), box.centerY())
+        assertEquals(0, offset)
+        event(MotionEvent.ACTION_DOWN, 3000, 3000, 250f, 100f)
+        event(MotionEvent.ACTION_MOVE, 3150, 3000, 250f, 1100f)
+        event(MotionEvent.ACTION_UP, 3200, 3000, 250f, 1100f)
+        assertEquals(3, view.pageNumber)
+        assertEquals(0, turns)
+        view.continuous = false
+        assertTrue(second.isRecycled)
+        assertFalse(first.isRecycled)
+        view.clear()
+        assertTrue(first.isRecycled)
+    }
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun overlappingWordBoundsDoNotAccumulateOpaqueHighlight() {
+        val view = PdfPageView(ApplicationProvider.getApplicationContext())
+        view.layout(0, 0, 500, 800)
+        val image = Bitmap.createBitmap(500, 800, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.WHITE)
+        }
+        val box = RectF(100f, 100f, 200f, 130f)
+        view.setPage(PdfPageText("One two three", 500f, 800f,
+            listOf(PdfWord(0, 3, box), PdfWord(4, 7, box), PdfWord(8, 13, box))), image)
+        view.highlight(0, 13)
+        val rendered = Bitmap.createBitmap(500, 800, Bitmap.Config.ARGB_8888)
+        view.draw(android.graphics.Canvas(rendered))
+        val color = rendered.getPixel(150, 115)
+        assertTrue(android.graphics.Color.green(color) >= 230)
+        assertTrue(android.graphics.Color.blue(color) >= 180)
+        rendered.recycle()
+        view.clear()
+    }
+
     @Test fun inlineLegacyArabicSymbolsAreSkippedWithoutRemovingEnglishHashes() {
         PDFBoxResourceLoader.init(ApplicationProvider.getApplicationContext())
         PDDocument().use { document ->

@@ -13,6 +13,7 @@ import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.Locale
 
 internal data class LocalVoice(val choice: VoiceChoice, val model: ModelAsset, val sid: Int = 0) {
     val phonemizerLanguage: String
@@ -120,12 +121,39 @@ internal class LocalModels(context: Context, private val client: OkHttpClient) {
         samples: FloatArray, sampleRate: Int, chunk: SpeechChunk, voice: LocalVoice,
         session: SpeechSession, status: (String) -> Unit,
     ): List<SpeechMark> {
+        prepareTiming(session, status)
+        return timing.marks(samples, sampleRate, chunk, session) { phonemes(it, voice, session) }
+    }
+
+    // Called on the same single synthesis worker as Piper/Kokoro, never the cloud/playback pools.
+    fun wordMarks(
+        wav: File, chunk: SpeechChunk, languageTag: String, session: SpeechSession,
+        status: (String) -> Unit,
+    ): List<SpeechMark> {
+        val audio = LocalWordTiming.readWave(wav, session)
+        prepareTiming(session, status)
+        val language = languageTag.lowercase(Locale.ROOT).let {
+            when {
+                it == "en-gb" || it.startsWith("en-gb-") -> "en"
+                it.startsWith("en") -> "en-us"
+                else -> it.substringBefore('-')
+            }
+        }
+        return timing.marks(audio.samples, audio.sampleRate, chunk, session) { text ->
+            if (phonemeData == null) phonemeData = phonemizer.prepare(root, session, status)
+            LocalPhonemizer.phonemize(checkNotNull(phonemeData), text, language, session)
+        }
+    }
+
+    private fun prepareTiming(session: SpeechSession, status: (String) -> Unit) {
+        session.check()
+        check(root.isDirectory || root.mkdirs()) { "Cannot create local model directory" }
         if (!timingReady) {
             status("Installing bundled offline word-highlighting data…")
             timing.prepare(install(ALIGNMENT, session, status))
             timingReady = true
         }
-        return timing.marks(samples, sampleRate, chunk, session) { phonemes(it, voice, session) }
+        session.check()
     }
 
     private fun install(asset: ModelAsset, session: SpeechSession, status: (String) -> Unit): File {
