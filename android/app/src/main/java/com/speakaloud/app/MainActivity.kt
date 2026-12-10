@@ -163,12 +163,15 @@ class MainActivity : Activity(), SpeechController.Listener {
             },
             button(">") { changePage(page + 1) }.apply { contentDescription = "Next PDF page" }
         ).apply { visibility = View.GONE }
+        speedButton = button("${"%.2f".format(speed)}x") { chooseSpeed() }.apply {
+            contentDescription = "Reading speed"
+        }
         val toolbar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(button("Menu") { readerMenu() }, LinearLayout.LayoutParams(dp(64), -1))
             addView(heading, LinearLayout.LayoutParams(0, -1, 1f))
-            addView(pdfControls, LinearLayout.LayoutParams(dp(176), -1))
             addView(voicesButton, LinearLayout.LayoutParams(0, -1, 1.4f))
+            addView(speedButton, LinearLayout.LayoutParams(dp(64), -1))
         }
         chrome += toolbar
         root.addView(toolbar, LinearLayout.LayoutParams(-1, dp(48)))
@@ -189,11 +192,11 @@ class MainActivity : Activity(), SpeechController.Listener {
         pdfImage = PdfPageView(this).apply {
             visibility = View.GONE
             continuous = prefs.getBoolean("continuousPdf", false)
+            darkMode = prefs.getBoolean("pdfDarkMode", false)
             onWordDoubleTap = { offset ->
                 if (!pdfBusy) readFromCursor(offset)
             }
             onResolutionChanged = { width -> renderZoom(width) }
-            onPageTurn = { direction -> changePage(page + direction) }
             onVisiblePageChanged = { target ->
                 pdf?.let { opened ->
                     stopReading()
@@ -264,14 +267,17 @@ class MainActivity : Activity(), SpeechController.Listener {
                 pauseButton.text = if (paused) "Resume" else "Pause"
             }
         }
-        speedButton = button("${"%.2f".format(speed)}x") { chooseSpeed() }.apply { contentDescription = "Reading speed" }
-        root.addView(row(
-            button("Read") { readFromCursor() },
-            pauseButton,
-            button("Stop") { stopReading() },
-            button("Skip") { skip() },
-            speedButton
-        ), LinearLayout.LayoutParams(-1, dp(48)))
+        val playback = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(row(
+                button("Read") { readFromCursor() },
+                pauseButton,
+                button("Stop") { stopReading() },
+                button("Skip") { skip() },
+            ), LinearLayout.LayoutParams(0, -1, 1f))
+            addView(pdfControls, LinearLayout.LayoutParams(dp(176), -1))
+        }
+        root.addView(playback, LinearLayout.LayoutParams(-1, dp(48)))
         setContentView(root)
         if (Build.VERSION.SDK_INT < 30) {
             root.viewTreeObserver.addOnGlobalLayoutListener {
@@ -821,7 +827,7 @@ class MainActivity : Activity(), SpeechController.Listener {
             .putInt("pdfPage:${pdfFile!!.name}", page).apply()
         onStatus(if (text.text.isBlank()) "No selectable text on this page. Scanned PDFs need OCR."
             else if (pdfImage.continuous) "Continuous PDF. Scroll through pages; double-tap a word to read."
-            else "Double-tap a word to read. Swipe up/down to turn pages; pinch to zoom.")
+            else "Double-tap a word to read. Drag to scroll; use the bottom-right arrows to turn pages.")
         if (autoRead && playing) {
             pdfSpeech = PdfSpeechText.prepare(text, selectedVoice?.languageTag)
             readChunks = pdfSpeech.chunks(0, selectedVoice?.let { speechLocale(it) } ?: Locale.getDefault())
@@ -937,34 +943,50 @@ class MainActivity : Activity(), SpeechController.Listener {
     }
 
     private fun readerMenu() {
-        AlertDialog.Builder(this).setTitle("Speakaloud").setItems(arrayOf(
-            "Open document", "Library", "Notes", "Voice & language", "Reading speed",
-            "PDF contents", "Go to page", "Fit PDF width", "PDF viewing mode", "More tools"
-        )) { _, which ->
-            when (which) {
-                0 -> pickDocument()
-                1 -> showLibrary()
-                2 -> showNotes()
-                3 -> chooseVoice()
-                4 -> chooseSpeed()
-                5 -> showContents()
-                6 -> goToPage()
-                7 -> pdfImage.fitWidth()
-                8 -> choosePdfMode()
-                9 -> more()
-            }
-        }.show()
+        val actions = mutableListOf<Pair<String, () -> Unit>>(
+            "Open document" to ::pickDocument,
+            "Library" to ::showLibrary,
+        )
+        if (pdfFile != null) {
+            actions += "Notes" to ::showNotes
+            actions += "PDF options" to ::pdfOptions
+        }
+        actions += "Tools" to ::more
+        AlertDialog.Builder(this).setTitle("Speakaloud")
+            .setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }.show()
     }
 
-    private fun choosePdfMode() {
-        AlertDialog.Builder(this).setTitle("PDF viewing mode")
-            .setSingleChoiceItems(arrayOf("Single page (swipe to turn)", "Continuous scrolling"),
-                if (pdfImage.continuous) 1 else 0) { dialog, which ->
-                pdfImage.continuous = which == 1
-                prefs.edit().putBoolean("continuousPdf", pdfImage.continuous).apply()
-                prepareVisiblePages()
-                dialog.dismiss()
-            }.setNegativeButton("Cancel", null).show()
+    private fun pdfOptions() {
+        val options = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+            addView(Switch(this@MainActivity).apply {
+                text = "Dark PDF"
+                minHeight = dp(48)
+                isChecked = pdfImage.darkMode
+                setOnCheckedChangeListener { _, checked ->
+                    pdfImage.darkMode = checked
+                    prefs.edit().putBoolean("pdfDarkMode", checked).apply()
+                }
+            }, LinearLayout.LayoutParams(-1, -2))
+            addView(Switch(this@MainActivity).apply {
+                text = "Continuous scrolling"
+                minHeight = dp(48)
+                isChecked = pdfImage.continuous
+                setOnCheckedChangeListener { _, checked ->
+                    pdfImage.continuous = checked
+                    prefs.edit().putBoolean("continuousPdf", checked).apply()
+                    prepareVisiblePages()
+                }
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("PDF options")
+            .setView(ScrollView(this).apply { addView(options) }).setPositiveButton("Done", null).create()
+        options.addView(button("Table of contents") { dialog.dismiss(); showContents() },
+            LinearLayout.LayoutParams(-1, dp(48)))
+        options.addView(button("Fit page width") { pdfImage.fitWidth(); dialog.dismiss() },
+            LinearLayout.LayoutParams(-1, dp(48)))
+        dialog.show()
     }
 
     private fun showContents() {
@@ -1038,33 +1060,37 @@ class MainActivity : Activity(), SpeechController.Listener {
     }
 
     private fun more() {
-        AlertDialog.Builder(this).setTitle("Reader tools").setItems(arrayOf(
-            "Paste clipboard", "Save note to library", "Share text", "Pronunciation rules",
-            "Android voice settings", "Clear audio cache", "PDF contents"
-        )) { _, which ->
-            when (which) {
-                0 -> {
-                    val clipboard = getSystemService(ClipboardManager::class.java)
-                    if (clipboard.hasPrimaryClip() && clipboard.primaryClipDescription?.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) == true) {
-                        acceptText(clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString())
-                    } else onStatus("Copy some text first.")
-                }
-                1 -> {
-                    if (pdfFile == null) { archiveDraft(); onStatus("Note saved to library.") }
-                    else onStatus("This PDF is already saved in the library. Switch to Notes to save a note.")
-                }
-                2 -> startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"; putExtra(Intent.EXTRA_TEXT, readingText())
-                }, "Share text"))
-                3 -> editRules()
-                4 -> {
-                    try { startActivity(Intent("com.android.settings.TTS_SETTINGS")) }
-                    catch (_: Exception) { startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) }
-                }
-                5 -> { stopReading(); speech.clearAudioCache(); onStatus("Audio cache cleared.") }
-                6 -> showContents()
+        val actions = mutableListOf<Pair<String, () -> Unit>>(
+            "Paste clipboard" to {
+                val clipboard = getSystemService(ClipboardManager::class.java)
+                if (clipboard.hasPrimaryClip() &&
+                    clipboard.primaryClipDescription?.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) == true
+                ) {
+                    acceptText(clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString())
+                } else onStatus("Copy some text first.")
             }
-        }.show()
+        )
+        if (pdfFile == null) actions += "Save note to library" to {
+            archiveDraft()
+            onStatus("Note saved to library.")
+        }
+        actions += (if (pdfFile == null) "Share text" else "Share page text") to {
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"; putExtra(Intent.EXTRA_TEXT, readingText())
+            }, "Share text"))
+        }
+        actions += "Pronunciation rules" to ::editRules
+        actions += "Android voice settings" to {
+            try { startActivity(Intent("com.android.settings.TTS_SETTINGS")) }
+            catch (_: Exception) { startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) }
+        }
+        actions += "Clear audio cache" to {
+            stopReading()
+            speech.clearAudioCache()
+            onStatus("Audio cache cleared.")
+        }
+        AlertDialog.Builder(this).setTitle("Tools")
+            .setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }.show()
     }
 
     private fun editRules() {
@@ -1075,7 +1101,7 @@ class MainActivity : Activity(), SpeechController.Listener {
             setText(rules.dictionary)
         }
         val defaults = CheckBox(this).apply {
-            text = "Use desktop default pronunciation rules"
+            text = "Use built-in pronunciation rules"
             isChecked = rules.defaultsEnabled
         }
         val sample = EditText(this).apply {

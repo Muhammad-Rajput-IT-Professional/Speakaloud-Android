@@ -73,13 +73,15 @@ class PdfInteractionTest {
         }
     }
 
-    @Test fun largeVerticalSwipesTurnSinglePagesButSmallOrHorizontalDragsDoNot() {
+    @Test fun largeVerticalDragsOnlyPanTheCurrentSinglePage() {
         val view = PdfPageView(ApplicationProvider.getApplicationContext())
         view.layout(0, 0, 500, 800)
-        view.setPage(PdfPageText("", 500f, 1000f, emptyList()),
+        val word = PdfWord(0, 4, RectF(100f, 500f, 160f, 520f))
+        view.setPage(PdfPageText("Word", 500f, 1000f, listOf(word)),
             Bitmap.createBitmap(500, 1000, Bitmap.Config.ARGB_8888), 3)
-        val turns = mutableListOf<Int>()
-        view.onPageTurn = { turns += it }
+        val before = view.screenBounds(word.bounds)
+        var pageChanges = 0
+        view.onVisiblePageChanged = { pageChanges++ }
         fun swipe(startX: Float, startY: Float, endX: Float, endY: Float, time: Long) {
             listOf(
                 MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, startX, startY, 0),
@@ -88,10 +90,14 @@ class PdfInteractionTest {
             ).forEach { view.onTouchEvent(it); it.recycle() }
         }
         swipe(250f, 700f, 250f, 100f, 1000)
+        assertTrue(view.screenBounds(word.bounds).top < before.top)
+        assertEquals(3, view.pageNumber)
         swipe(250f, 100f, 250f, 700f, 2000)
+        assertEquals(before, view.screenBounds(word.bounds))
         swipe(250f, 400f, 250f, 350f, 3000)
         swipe(50f, 700f, 450f, 100f, 4000)
-        assertEquals(listOf(1, -1), turns)
+        assertEquals(3, view.pageNumber)
+        assertEquals(0, pageChanges)
         view.clear()
     }
 
@@ -136,8 +142,6 @@ class PdfInteractionTest {
         view.addPage(4, text, second)
         val selected = mutableListOf<Int>()
         view.onVisiblePageChanged = { selected += it }
-        var turns = 0
-        view.onPageTurn = { turns++ }
         var offset = -1
         view.onWordDoubleTap = { offset = it }
         fun event(action: Int, time: Long, down: Long, x: Float, y: Float) {
@@ -159,7 +163,6 @@ class PdfInteractionTest {
         event(MotionEvent.ACTION_MOVE, 3150, 3000, 250f, 1100f)
         event(MotionEvent.ACTION_UP, 3200, 3000, 250f, 1100f)
         assertEquals(3, view.pageNumber)
-        assertEquals(0, turns)
         view.continuous = false
         assertTrue(second.isRecycled)
         assertFalse(first.isRecycled)
@@ -183,6 +186,45 @@ class PdfInteractionTest {
         val color = rendered.getPixel(150, 115)
         assertTrue(android.graphics.Color.green(color) >= 230)
         assertTrue(android.graphics.Color.blue(color) >= 180)
+        rendered.recycle()
+        view.clear()
+    }
+
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun darkModeInvertsCachedPagesWithoutChangingPdfPixelsOrHighlightGeometry() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val view = PdfPageView(context)
+        view.layout(0, 0, 500, 2000)
+        view.continuous = true
+        fun image() = Bitmap.createBitmap(500, 800, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.WHITE)
+            android.graphics.Canvas(this).drawRect(100f, 100f, 120f, 120f,
+                android.graphics.Paint().apply { color = android.graphics.Color.BLACK })
+        }
+        val first = image()
+        val word = PdfWord(0, 4, RectF(100f, 100f, 120f, 120f))
+        val text = PdfPageText("Word", 500f, 800f, listOf(word))
+        view.setPage(text, first, 3)
+        view.addPage(4, text, image())
+        val before = view.screenBounds(word.bounds)
+        view.darkMode = true
+        view.highlight(0, 4, follow = false)
+        assertEquals(before, view.screenBounds(word.bounds))
+        val rendered = Bitmap.createBitmap(500, 2000, Bitmap.Config.ARGB_8888)
+        fun render() { view.draw(android.graphics.Canvas(rendered)) }
+        val top = view.screenBounds(RectF(0f, 0f, 1f, 1f)).top.toInt()
+        render()
+        assertEquals(android.graphics.Color.BLACK, rendered.getPixel(10, top + 10))
+        val nextTop = top + 800 + (12 * context.resources.displayMetrics.density).toInt()
+        assertEquals(android.graphics.Color.BLACK, rendered.getPixel(10, nextTop + 10))
+        assertTrue(android.graphics.Color.green(rendered.getPixel(110, top + 110)) > 200)
+        assertEquals(android.graphics.Color.WHITE, first.getPixel(10, 10))
+        assertEquals(android.graphics.Color.BLACK, first.getPixel(110, 110))
+        view.darkMode = false
+        render()
+        assertEquals(android.graphics.Color.WHITE, rendered.getPixel(10, top + 10))
+        assertTrue(android.graphics.Color.green(rendered.getPixel(110, top + 110)) < 100)
         rendered.recycle()
         view.clear()
     }

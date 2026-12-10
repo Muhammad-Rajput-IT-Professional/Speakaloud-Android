@@ -4,12 +4,14 @@ A standalone Android phone and tablet reader for PDFs and shared text, with dire
 
 ## Install
 
-Download **Speakaloud-Android.apk** from the latest stable [release](https://github.com/Muhammad-Rajput-IT-Professional/Speakaloud-Android/releases/latest), open it on your Android device, and allow installation from the app used to open the APK. Android 8.0 or newer is required. The APK is developer-signed for direct installation; version 1.0.0 updates the earlier previews in place without removing documents, settings or voice downloads.
+Download **Speakaloud-Android.apk** from the latest stable [release](https://github.com/Muhammad-Rajput-IT-Professional/Speakaloud-Android/releases/latest), open it on your Android device, and allow installation from the app used to open the APK. Android 8.0 or newer is required. The APK is developer-signed for direct installation; updates install over earlier releases and previews without removing documents, settings or voice downloads.
 
 ## Read
 
 - Open a PDF through the app or Android's **Open with** menu. Double-tap a word on the original PDF to start there. Pinch to zoom and drag to scroll.
-- In single-page mode, a large upward swipe turns to the next page; a downward swipe goes back. Zoomed pages still pan normally. Choose **Menu > PDF viewing mode > Continuous scrolling** to scroll through stacked pages instead. The viewing mode is remembered, and only nearby page images are kept in memory.
+- Dragging only scrolls/pans the PDF; it never triggers a single-page turn. Use the **bottom-right page arrows** to turn pages, or tap the page number between them to jump. **Reading speed** is at the top right beside the voice selector.
+- Open **Menu > PDF options** for **Dark PDF**, **Continuous scrolling**, the table of contents and fit-width reset. Dark PDF changes white paper to black and inverts text/colors for contrast without changing the file, word positions or cached page images. Both appearance and scrolling preferences are remembered; continuous mode keeps only nearby page images in memory.
+- The main menu shows only document/library navigation, PDF options when a PDF is open, and Tools. Voice and speed controls stay in the top bar rather than being duplicated in the menu; note saving appears in Tools only while editing notes.
 - Pages turn automatically while reading. Speech reflows printed lines and prepares the next two pages and their audio without blocking on a full current-page buffer.
 - Edge audio is prepared independently for each of those three pages, so a slow request or reconnect cannot block the other pages. Lookahead includes the audio still playing and rolls forward at each page turn; local model synthesis remains serialized.
 - Piper and Kokoro highlight individual words using offline acoustic alignment. Installed Android engines, including Samsung, use the same local alignment for English speech when their native timings are missing or sentence-level. Very short or unresolved audio uses estimated phoneme-weighted word timing. The approximately 49 MB English alignment package is included in the APK and installed locally on first use; voice models still download separately.

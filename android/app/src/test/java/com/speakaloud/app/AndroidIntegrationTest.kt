@@ -13,6 +13,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.Button
+import android.widget.Switch
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.*
 import org.junit.Before
@@ -147,6 +148,8 @@ class AndroidIntegrationTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            MainActivity::class.java.getDeclaredField("pdfFile").apply { isAccessible = true }
+                .set(activity, java.io.File(activity.filesDir, "layout-only.pdf"))
             val editor = findEditor(activity.window.decorView)!!
             editor.keyListener = null
             editor.setTextIsSelectable(true)
@@ -168,6 +171,88 @@ class AndroidIntegrationTest {
             controller.pause().stop().destroy()
         }
     }
+
+    @Test fun speedIsAtTheTopAndPageArrowsAreAtBottomRightOnTabletAndPhone() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            MainActivity::class.java.getDeclaredField("pdfControls").apply { isAccessible = true }
+                .get(activity).let { (it as View).visibility = View.VISIBLE }
+            val root = activity.findViewById<ViewGroup>(android.R.id.content)
+            val views = descendants(root)
+            val speed = views.single { it.contentDescription == "Reading speed" }
+            val previous = views.single { it.contentDescription == "Previous PDF page" }
+            val next = views.single { it.contentDescription == "Next PDF page" }
+            val density = activity.resources.displayMetrics.density
+            fun position(view: View) = IntArray(2).also { view.getLocationOnScreen(it) }
+            listOf(1280, 384).forEach { widthDp ->
+                val width = (widthDp * density).toInt()
+                val height = (800 * density).toInt()
+                root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                root.layout(0, 0, width, height)
+                assertTrue(position(speed)[1] + speed.height < position(previous)[1])
+                assertEquals(position(previous)[1], position(next)[1])
+                assertTrue(position(previous)[0] > width * 0.5f)
+                assertTrue(position(next)[0] + next.width >= width - 8 * density)
+                assertTrue(previous.width >= 48 * density)
+                assertTrue(next.width >= 48 * density)
+            }
+            speed.performClick()
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            assertTrue(descendants(dialog.window!!.decorView).filterIsInstance<android.widget.TextView>()
+                .any { it.text == "Reading speed" })
+            dialog.dismiss()
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun contextualMenusRemoveDuplicateControlsAndPdfOptionsPersistAcrossRecreation() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            fun menu() = descendants(activity.window.decorView).filterIsInstance<Button>()
+                .single { it.text == "Menu" }.performClick()
+            fun items(dialog: android.app.AlertDialog) =
+                (0 until dialog.listView.adapter.count).map { dialog.listView.adapter.getItem(it).toString() }
+            menu()
+            var dialog = ShadowAlertDialog.getLatestAlertDialog()
+            assertEquals(listOf("Open document", "Library", "Tools"), items(dialog))
+            dialog.dismiss()
+            MainActivity::class.java.getDeclaredField("pdfFile").apply { isAccessible = true }
+                .set(activity, java.io.File(activity.filesDir, "layout-only.pdf"))
+            menu()
+            dialog = ShadowAlertDialog.getLatestAlertDialog()
+            assertEquals(listOf("Open document", "Library", "Notes", "PDF options", "Tools"), items(dialog))
+            dialog.listView.performItemClick(null, items(dialog).indexOf("Tools"), 0)
+            dialog = ShadowAlertDialog.getLatestAlertDialog()
+            assertFalse(items(dialog).contains("Save note to library"))
+            assertFalse(items(dialog).contains("PDF contents"))
+            dialog.dismiss()
+            menu()
+            dialog = ShadowAlertDialog.getLatestAlertDialog()
+            dialog.listView.performItemClick(null, items(dialog).indexOf("PDF options"), 0)
+            dialog = ShadowAlertDialog.getLatestAlertDialog()
+            val switches = descendants(dialog.window!!.decorView).filterIsInstance<Switch>()
+            switches.single { it.text == "Dark PDF" }.performClick()
+            switches.single { it.text == "Continuous scrolling" }.performClick()
+            val prefs = activity.getSharedPreferences("reader", Context.MODE_PRIVATE)
+            assertTrue(prefs.getBoolean("pdfDarkMode", false))
+            assertTrue(prefs.getBoolean("continuousPdf", false))
+            dialog.dismiss()
+            controller.recreate()
+            val page = descendants(controller.get().window.decorView).filterIsInstance<PdfPageView>().single()
+            assertTrue(page.darkMode)
+            assertTrue(page.continuous)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private fun descendants(view: View): List<View> = listOf(view) +
+        if (view is ViewGroup) (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) }
+        else emptyList()
 
     private fun findEditor(view: View): EditText? {
         if (view is EditText) return view

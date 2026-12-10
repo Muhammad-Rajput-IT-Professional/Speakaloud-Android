@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Path
@@ -17,8 +18,19 @@ import android.view.accessibility.AccessibilityNodeInfo
 class PdfPageView(context: Context) : View(context) {
     var onWordDoubleTap: ((Int) -> Unit)? = null
     var onResolutionChanged: ((Int) -> Unit)? = null
-    var onPageTurn: ((Int) -> Unit)? = null
     var onVisiblePageChanged: ((Int) -> Unit)? = null
+    var darkMode = false
+        set(value) {
+            field = value
+            imagePaint.colorFilter = if (value) ColorMatrixColorFilter(floatArrayOf(
+                -1f, 0f, 0f, 0f, 255f,
+                0f, -1f, 0f, 0f, 255f,
+                0f, 0f, -1f, 0f, 255f,
+                0f, 0f, 0f, 1f, 0f,
+            )) else null
+            setBackgroundColor(if (value) Color.BLACK else Color.rgb(38, 45, 50))
+            invalidate()
+        }
     var continuous = false
         set(value) {
             if (field == value) return
@@ -42,10 +54,6 @@ class PdfPageView(context: Context) : View(context) {
     private val scale: Float get() = width.toFloat().coerceAtLeast(1f) / pageText.width * zoom
     private val density get() = resources.displayMetrics.density
     private val gap get() = 12f * density
-    private var touchX = 0f
-    private var touchY = 0f
-    private var touchTime = 0L
-    private var multiplePointers = false
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(event: MotionEvent) = true
         override fun onSingleTapConfirmed(event: MotionEvent): Boolean = performClick()
@@ -243,24 +251,8 @@ class PdfPageView(context: Context) : View(context) {
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         parent?.requestDisallowInterceptTouchEvent(true)
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                touchX = event.x
-                touchY = event.y
-                touchTime = event.eventTime
-                multiplePointers = false
-            }
-            MotionEvent.ACTION_POINTER_DOWN -> multiplePointers = true
-        }
         pinch.onTouchEvent(event)
         gestures.onTouchEvent(event)
-        if (event.actionMasked == MotionEvent.ACTION_UP && !continuous && !multiplePointers && zoom <= 1.01f) {
-            val dy = event.y - touchY
-            val dx = event.x - touchX
-            if (kotlin.math.abs(dy) >= maxOf(96f * density, height * 0.32f) &&
-                kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.5f && event.eventTime - touchTime < 900
-            ) onPageTurn?.invoke(if (dy < 0) 1 else -1)
-        }
         return true
     }
 
