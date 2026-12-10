@@ -13,6 +13,10 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowMediaPlayer
 import org.robolectric.shadows.util.DataSource
+import okhttp3.*
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import okio.ByteString
 import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.Executors
@@ -163,6 +167,76 @@ class SpeechPlaybackTest {
         assertNotSame(request, replaced.single())
         assertTrue(request.session.cancelled.get())
         assertFalse(request.directory.exists())
+    }
+
+    @Test fun stalledCloudPageDoesNotBlockAudioForTheOtherUpcomingPage() {
+        useDelayedCloud()
+        controller.prepareAhead(listOf("Delayed page.", "Ready page."), cloudVoice, 1f)
+        val requests = upcoming()
+        waitUntil { requests[1].session.audio.weight > 0 }
+        assertEquals(0L, requests[0].session.audio.weight)
+        assertTrue(requests[1].session.audio.weight > 0)
+    }
+
+    @Test fun bufferedHandoffStartsWhileTheFollowingCloudPageIsStillWaiting() {
+        useDelayedCloud()
+        controller.prepareAhead(listOf("Ready page.", "Delayed page."), cloudVoice, 1f)
+        val requests = upcoming()
+        waitUntil { requests[0].session.audio.weight > 0 }
+        val request = requests[0]
+        val audio = request.directory.listFiles()!!.single()
+        ShadowMediaPlayer.addMediaInfo(DataSource.toDataSource(audio.absolutePath),
+            ShadowMediaPlayer.MediaInfo(60_000, 0))
+        controller.speak(request.text, cloudVoice, 1f)
+        waitUntil { request.session.startedPlayback }
+        assertSame(request.session, field("current").get(controller))
+        assertEquals(listOf(requests[1]), upcoming())
+        assertEquals(0L, requests[1].session.audio.weight)
+    }
+
+    @Test fun closingWithInFlightCloudPagesCancelsAndWaitsForTheirFilesToBeReleased() {
+        useDelayedCloud()
+        controller.prepareAhead(listOf("Delayed page one.", "Delayed page two."), cloudVoice, 1f)
+        val requests = upcoming()
+        waitUntil { requests.all { it.session.socket != null } }
+        controller.close()
+        waitUntil { (field("worker").get(controller) as java.util.concurrent.ExecutorService).isTerminated }
+        assertTrue(requests.all { it.session.cancelled.get() })
+        assertTrue(requests.none { it.directory.exists() })
+        assertTrue((field("cloud").get(controller) as java.util.concurrent.ExecutorService).isTerminated)
+    }
+
+    private val cloudVoice = VoiceChoice("Microsoft Server Speech Text to Speech Voice (en-US, AndrewNeural)",
+        "Andrew", "edge")
+
+    @Suppress("UNCHECKED_CAST")
+    private fun upcoming() = field("upcoming").get(controller) as List<SpeechRequest>
+
+    private fun useDelayedCloud() {
+        session.paused = false
+        val client = field("client").get(controller) as OkHttpClient
+        val sockets = WebSocket.Factory { request, listener ->
+            object : WebSocket {
+                override fun request() = request
+                override fun queueSize() = 0L
+                override fun send(text: String): Boolean {
+                    if (text.contains("Path:ssml") && !text.contains("Delayed page")) {
+                        val header = "Path:audio\r\nContent-Type:audio/mpeg\r\n".toByteArray()
+                        listener.onMessage(this, Buffer().writeShort(header.size).write(header)
+                            .writeUtf8("Fixture audio").readByteString())
+                        listener.onMessage(this, "Path:turn.end\r\n\r\n")
+                    }
+                    return true
+                }
+                override fun send(bytes: ByteString) = true
+                override fun close(code: Int, reason: String?) = true
+                override fun cancel() = Unit
+            }.also {
+                listener.onOpen(it, Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(101).message("Fixture").body("".toResponseBody()).build())
+            }
+        }
+        field("edge").set(controller, EdgeSpeech(client, sockets))
     }
 
     private fun SpeechRequest.audioFinished() {

@@ -78,6 +78,7 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
     private val context = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
+    private val cloud = Executors.newFixedThreadPool(3)
     private val playback = Executors.newSingleThreadExecutor()
     private val catalog = Executors.newFixedThreadPool(2)
     private val client = OkHttpClient.Builder()
@@ -96,6 +97,8 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
     private var activeRequest: SpeechRequest? = null
     @Volatile private var generationOrder = emptyList<SpeechRequest>()
     private val producers = mutableListOf<SpeechRequest>()
+    private val generating = mutableSetOf<SpeechRequest>()
+    private var closing = false
     private val generationQueued = AtomicBoolean(false)
     private var discovery: List<SpeechSession> = emptyList()
     private var discoveryVersion = 0
@@ -225,6 +228,8 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
         current = session
         activeRequest = request
         updateGenerationOrder()
+        if (com.speakaloud.app.BuildConfig.DEBUG) Log.d("SpeakaloudTiming",
+            "handoff: engine=${voice.engine} prepared=${prepared != null} buffered=${session.audio.weight}ms")
         listener.onStatus(if (prepared != null) "Continuing reading…" else "Preparing ${voice.label}…")
         request.claimPlayback()
         playback.execute {
@@ -304,13 +309,31 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
         try {
             worker.execute {
                 generationQueued.set(false)
-                producers.filter { it.session.cancelled.get() }.toList().forEach { finishProduction(it) }
+                producers.filter { it.session.cancelled.get() && it !in generating }
+                    .toList().forEach { finishProduction(it) }
+                if (closing) {
+                    finishCloseIfReady()
+                    return@execute
+                }
                 val order = generationOrder
                 val index = SpeechLookahead.next(order.map {
                     SpeechLookahead.Page(it.session.audio.weight,
-                        it in producers && !it.session.paused && it.session.audio.hasCapacity)
+                        it in producers && it !in generating && !it.session.paused && it.session.audio.hasCapacity,
+                        it.session.remainingMillis)
                 }) ?: return@execute
-                produceChunk(order[index])
+                val request = order[index]
+                if (request.voice.engine == "edge") {
+                    // A reconnect on one page must not block synthesis for the other two pages.
+                    generating += request
+                    cloud.execute {
+                        val finished = produceChunk(request)
+                        worker.execute {
+                            generating -= request
+                            if (finished) finishProduction(request)
+                            wakeGeneration()
+                        }
+                    }
+                } else if (produceChunk(request)) finishProduction(request)
                 wakeGeneration()
             }
         } catch (error: java.util.concurrent.RejectedExecutionException) {
@@ -319,7 +342,7 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
         }
     }
 
-    private fun produceChunk(request: SpeechRequest) {
+    private fun produceChunk(request: SpeechRequest): Boolean {
         val voice = request.voice
         val speed = request.speed
         val directory = request.directory
@@ -399,21 +422,24 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
                 session.audio.put(PreparedSpeech(file, chunk, marks, duration))
                 queued = true
                 request.nextChunk++
+                if (com.speakaloud.app.BuildConfig.DEBUG && voice.engine == "edge") Log.d("SpeakaloudTiming",
+                    "edge: request=${directory.name.take(8)} chunk=${request.nextChunk} audio=${duration}ms " +
+                        "synthesis=${SystemClock.elapsedRealtime() - generationStart}ms")
             } finally {
                 if (!queued) file.delete()
             }
-            if (request.nextChunk == request.chunks.size) finishProduction(request)
+            return request.nextChunk == request.chunks.size
         } catch (_: CancellationException) {
             session.audio.cancel()
-            finishProduction(request)
+            return true
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             session.audio.cancel()
-            finishProduction(request)
+            return true
         } catch (e: Throwable) {
             if (e is VirtualMachineError || e is ThreadDeath) throw e
             session.audio.finish(e)
-            finishProduction(request)
+            return true
         }
     }
 
@@ -519,15 +545,22 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
         discovery = emptyList()
         catalog.shutdownNow()
         worker.execute {
-            producers.toList().forEach(::finishProduction)
-            models.release()
-            cache.deleteRecursively()
-            client.dispatcher.cancelAll()
-            client.connectionPool.evictAll()
-            client.dispatcher.executorService.shutdown()
+            closing = true
+            cloud.shutdown()
+            producers.filter { it !in generating }.toList().forEach(::finishProduction)
+            finishCloseIfReady()
         }
-        worker.shutdown()
         playback.shutdown()
+    }
+
+    private fun finishCloseIfReady() {
+        if (!closing || generating.isNotEmpty() || worker.isShutdown) return
+        models.release()
+        cache.deleteRecursively()
+        client.dispatcher.cancelAll()
+        client.connectionPool.evictAll()
+        client.dispatcher.executorService.shutdown()
+        worker.shutdown()
     }
 
     private fun play(
@@ -569,6 +602,7 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
                                 else listener.onRange(marks.first().start, marks.first().end)
                             }
                             val position = player.currentPosition.toLong()
+                            session.remainingMillis = (player.duration - position).coerceAtLeast(0)
                             while (mark < marks.size && marks[mark].millis <= position) {
                                 val range = marks[mark++]
                                 listener.onRange(range.start, range.end)
@@ -629,6 +663,9 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
             hasFocus = true
         }
         session.player!!.start()
+        session.remainingMillis = session.player!!.duration.toLong()
+        if (!session.startedPlayback && com.speakaloud.app.BuildConfig.DEBUG)
+            Log.d("SpeakaloudTiming", "playback started")
         session.startedPlayback = true
     }
 
@@ -637,6 +674,7 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
     }
 
     private fun releasePlayer(session: SpeechSession) {
+        session.remainingMillis = 0
         session.playerReady = false
         session.player?.release()
         session.player = null

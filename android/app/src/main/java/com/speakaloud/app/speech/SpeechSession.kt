@@ -19,6 +19,7 @@ internal class SpeechSession {
     var player: MediaPlayer? = null
     @Volatile var playerReady = false
     @Volatile var startedPlayback = false
+    @Volatile var remainingMillis = 0L
 
     fun check() {
         if (cancelled.get() || Thread.currentThread().isInterrupted) throw CancellationException()

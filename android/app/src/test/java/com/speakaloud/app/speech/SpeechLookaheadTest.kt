@@ -24,4 +24,13 @@ class SpeechLookaheadTest {
         assertNull(SpeechLookahead.next(listOf(page(0, false), page(0, false))))
         assertNull(SpeechLookahead.next(emptyList()))
     }
+
+    @Test fun playingAudioCountsTowardSafetyBudgetInsteadOfStarvingFuturePages() {
+        assertEquals(1, SpeechLookahead.next(listOf(
+            SpeechLookahead.Page(0, true, playingMillis = 45_000), page(0), page(0))))
+        assertEquals(2, SpeechLookahead.next(listOf(
+            SpeechLookahead.Page(10_000, true, playingMillis = 25_000), page(12_000), page(0))))
+        assertEquals(0, SpeechLookahead.next(listOf(
+            SpeechLookahead.Page(0, true, playingMillis = 5_000), page(0), page(0))))
+    }
 }
