@@ -1,10 +1,10 @@
 # Speakaloud Android
 
-A standalone Android tablet reader for PDFs and shared text, with direct PDF highlighting and online or offline speech.
+A standalone Android phone and tablet reader for PDFs and shared text, with direct PDF highlighting and online or offline speech.
 
 ## Install
 
-Download **Speakaloud-Android.apk** from [Releases](https://github.com/Muhammad-Rajput-IT-Professional/Speakaloud-Android/releases), open it on your Android device, and allow installation from the app used to open the APK. Android 8.0 or newer is required. The preview APK is developer/debug signed.
+Download **Speakaloud-Android.apk** from the latest stable [release](https://github.com/Muhammad-Rajput-IT-Professional/Speakaloud-Android/releases/latest), open it on your Android device, and allow installation from the app used to open the APK. Android 8.0 or newer is required. The APK is developer-signed for direct installation; version 1.0.0 updates the earlier previews in place without removing documents, settings or voice downloads.
 
 ## Read
 
