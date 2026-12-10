@@ -39,6 +39,7 @@ object VoicePickerDialog {
         voices: List<VoiceChoice>,
         selectedId: String?,
         actions: Actions? = null,
+        selectedEngine: String? = null,
         onSelect: (VoiceChoice) -> Unit,
     ) {
         val metrics = activity.resources.displayMetrics
@@ -113,9 +114,11 @@ object VoicePickerDialog {
             dividerHeight = dp(1)
         }
         root.addView(results, LinearLayout.LayoutParams(-1, 0, if (compact) 3f else 1f))
-        val adapter = VoiceAdapter(activity, selectedId)
+        var selected = voices.firstOrNull {
+            it.id == selectedId && (selectedEngine == null || it.engine == selectedEngine)
+        }
+        val adapter = VoiceAdapter(activity, selectedId, selected?.engine)
         results.adapter = adapter
-        var selected = voices.firstOrNull { it.id == selectedId }
         var models = emptyList<LocalModelInfo>()
         var modelsReady = false
         var testing = false
@@ -263,6 +266,7 @@ object VoicePickerDialog {
                 stopTest()
                 selected = it
                 adapter.selectedId = it.id
+                adapter.selectedEngine = it.engine
                 adapter.notifyDataSetChanged()
                 onSelect(it)
                 feedback.text = "Selected ${it.label}."
@@ -287,7 +291,9 @@ object VoicePickerDialog {
 
     private data class VoiceRow(val title: String, val voice: VoiceChoice? = null)
 
-    private class VoiceAdapter(private val activity: Activity, var selectedId: String?) : BaseAdapter() {
+    private class VoiceAdapter(
+        private val activity: Activity, var selectedId: String?, var selectedEngine: String?,
+    ) : BaseAdapter() {
         var rows: List<VoiceRow> = emptyList()
         override fun getCount() = rows.size
         override fun getItem(position: Int) = rows[position]
@@ -297,7 +303,7 @@ object VoicePickerDialog {
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val row = rows[position]
             val voice = row.voice
-            val selected = voice != null && voice.id == selectedId
+            val selected = voice != null && voice.id == selectedId && voice.engine == selectedEngine
             val padding = (12 * activity.resources.displayMetrics.density).toInt()
             return ((convertView as? TextView) ?: TextView(activity)).apply {
                 setPadding(padding, padding, padding, padding)

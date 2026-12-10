@@ -235,4 +235,29 @@ class VoicePickerDialogTest {
             controller.pause().stop().destroy()
         }
     }
+
+    @Test fun sharedAndroidVoiceIdsSelectAndCheckOnlyTheChosenProvider() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val google = VoiceChoice("en-us-language", "Google English", "android:com.google.android.tts")
+        val samsung = google.copy(label = "Samsung English", engine = "android:com.samsung.SMT", provider = "Samsung")
+        var selected: VoiceChoice? = null
+        try {
+            VoicePickerDialog.show(controller.get(), listOf(google, samsung), google.id,
+                selectedEngine = google.engine) { selected = it }
+            shadowOf(Looper.getMainLooper()).idle()
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            val list = descendants(dialog.window!!.decorView).filterIsInstance<ListView>().single()
+            fun checked(position: Int) = (list.adapter.getView(position, null, list) as TextView)
+                .text.startsWith("✓ Selected")
+            assertTrue(checked(1))
+            assertFalse(checked(3))
+            list.performItemClick(list.adapter.getView(3, null, list), 3, 3)
+            assertEquals(samsung, selected)
+            assertFalse(checked(1))
+            assertTrue(checked(3))
+            dialog.dismiss()
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
 }

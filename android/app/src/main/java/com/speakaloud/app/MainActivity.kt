@@ -101,7 +101,9 @@ class MainActivity : Activity(), SpeechController.Listener {
         speech.loadVoices { loaded ->
             if (!destroyed) {
                 voices = loaded.sortedWith(compareBy({ it.engine }, { it.label }))
-                selectedVoice = voices.find { it.id == prefs.getString("voice", "") }
+                val savedEngine = prefs.getString("voiceEngine", null)
+                selectedVoice = voices.find { it.id == prefs.getString("voice", "") &&
+                    (savedEngine == null || it.engine == savedEngine) }
                     ?: voices.firstOrNull { it.engine != "edge" && it.engine != "kokoro" && it.engine != "piper" }
                     ?: voices.firstOrNull()
                 refreshVoice()
@@ -441,10 +443,10 @@ class MainActivity : Activity(), SpeechController.Listener {
                 speech.deleteLocalModels(voice?.id, completed)
             }
         }
-        VoicePickerDialog.show(this, voices, selectedVoice?.id, actions) { voice ->
+        VoicePickerDialog.show(this, voices, selectedVoice?.id, actions, selectedVoice?.engine) { voice ->
             stopReading()
             selectedVoice = voice
-            prefs.edit().putString("voice", selectedVoice!!.id).apply()
+            prefs.edit().putString("voice", voice.id).putString("voiceEngine", voice.engine).apply()
             refreshVoice()
             onStatus(when (selectedVoice!!.engine) {
                 "edge" -> "Edge cloud sends text to Microsoft when you press Read. Internet required."
