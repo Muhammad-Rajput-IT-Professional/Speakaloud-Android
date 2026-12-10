@@ -8,6 +8,11 @@ import com.tom_roush.pdfbox.text.TextPosition
 import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.cos.COSStream
 import com.tom_roush.pdfbox.pdmodel.font.PDFont
+import com.tom_roush.pdfbox.pdmodel.font.PDVectorFont
+import com.tom_roush.pdfbox.pdmodel.font.PDSimpleFont
+import com.tom_roush.pdfbox.pdmodel.font.PDTrueTypeFont
+import com.tom_roush.pdfbox.pdmodel.font.PDType0Font
+import com.tom_roush.pdfbox.pdmodel.font.PDCIDFontType2
 import com.tom_roush.fontbox.cmap.CMapParser
 import java.io.StringWriter
 import java.text.Normalizer
@@ -45,6 +50,8 @@ object PositionedPdfText {
         val sideways = rotation == 90 || rotation == 270
         val output = StringWriter()
         val glyphs = mutableListOf<PdfWord>()
+        val outlines = mutableMapOf<Pair<PDFont, Int>, RectF?>()
+        fun positionBounds(position: TextPosition) = bounds(position, crop.width, crop.height, rotation, outlines)
         val fontSamples = mutableMapOf<String, MutableList<String>>()
         val fontRuns = mutableListOf<Pair<IntRange, Map<String, String>>>()
         val checkedFonts = mutableSetOf<String>()
@@ -65,7 +72,7 @@ object PositionedPdfText {
                 val values = positions.map { Normalizer.normalize(it.unicode, Normalizer.Form.NFKC) }
                 if (values.joinToString("") != text) {
                     reordered += ReorderedRun(start, text, positions.mapIndexed { i, position ->
-                        ReorderedGlyph(values[i], position.font.name, bounds(position, crop.width, crop.height, rotation))
+                        ReorderedGlyph(values[i], position.font.name, positionBounds(position))
                     })
                     return
                 }
@@ -74,7 +81,7 @@ object PositionedPdfText {
                     val value = values[index]
                     fontRuns += (offset until offset + value.length) to mapOf(position.font.name to position.unicode)
                     if (value.any { !it.isWhitespace() }) {
-                        glyphs += PdfWord(offset, offset + value.length, bounds(position, crop.width, crop.height, rotation))
+                        glyphs += PdfWord(offset, offset + value.length, positionBounds(position))
                     }
                     offset += value.length
                 }
@@ -198,7 +205,10 @@ object PositionedPdfText {
         return arabic >= 2 && arabic > latin * 2
     }
 
-    private fun bounds(position: TextPosition, width: Float, height: Float, rotation: Int): RectF {
+    private fun bounds(
+        position: TextPosition, width: Float, height: Float, rotation: Int,
+        outlines: MutableMap<Pair<PDFont, Int>, RectF?>,
+    ): RectF {
         val matrix = position.textMatrix
         val length = hypot(matrix.scaleX, matrix.shearY).coerceAtLeast(0.001f)
         val ux = matrix.scaleX / length
@@ -212,8 +222,42 @@ object PositionedPdfText {
                 width, height, rotation)
         }
         box.set(points.minOf { it.x }, points.minOf { it.y }, points.maxOf { it.x }, points.maxOf { it.y })
+        // TextPosition's estimated height can be shorter than the actual drawn glyph.
+        position.characterCodes.forEach { code ->
+            val key = position.font to code
+            if (key !in outlines) outlines[key] = outlineBounds(position.font, code)
+            outlines[key]?.let { ink ->
+                listOf(ink.left to ink.top, ink.right to ink.top, ink.right to ink.bottom, ink.left to ink.bottom)
+                    .forEach { (x, y) ->
+                        val point = matrix.transformPoint(x, y)
+                        val displayed = displayPoint(point.x, point.y, width, height, rotation)
+                        box.union(displayed.x, displayed.y)
+                    }
+            }
+        }
+        box.inset(-0.5f, -0.5f)
         return box
     }
+
+    private fun outlineBounds(font: PDFont, code: Int): RectF? = runCatching {
+        val path = when (font) {
+            is PDVectorFont -> font.getPath(code)
+            is PDSimpleFont -> font.getPath(font.encoding.getName(code))
+            else -> return@runCatching null
+        }
+        val ink = RectF()
+        path.computeBounds(ink, true)
+        if (ink.isEmpty) return@runCatching null
+        val units = when (font) {
+            is PDTrueTypeFont -> font.trueTypeFont.unitsPerEm
+            is PDType0Font -> (font.descendantFont as? PDCIDFontType2)?.trueTypeFont?.unitsPerEm
+            else -> null
+        } ?: 1000
+        val normalization = 1000f / units.coerceAtLeast(1)
+        val points = listOf(ink.left to ink.top, ink.right to ink.top, ink.right to ink.bottom, ink.left to ink.bottom)
+            .map { (x, y) -> font.fontMatrix.transformPoint(x * normalization, y * normalization) }
+        RectF(points.minOf { it.x }, points.minOf { it.y }, points.maxOf { it.x }, points.maxOf { it.y })
+    }.getOrNull()
 
     internal fun displayPoint(x: Float, y: Float, width: Float, height: Float, rotation: Int): PointF =
         when (rotation) {

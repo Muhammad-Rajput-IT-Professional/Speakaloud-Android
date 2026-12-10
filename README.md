@@ -20,6 +20,7 @@ Download **Speakaloud-Android.apk** from the latest stable [release](https://git
 - Edge reconnects automatically after temporary connection loss, with up to three cancellation-aware retries. Incomplete audio is discarded before retrying; permanent service or certificate errors are not bypassed.
 - English PDF reading skips stray symbols from damaged Arabic font encodings, including tiny Unicode maps and accidental Latin-looking glyph pairs. Genuine English punctuation and hashtags remain readable; the original PDF is unchanged.
 - Mixed English/Arabic lines retain per-word English geometry even when PDF extraction reorders the Arabic. Highlights use one translucent overlay so overlapping text boxes cannot build up into opaque orange.
+- Highlight bounds include the actual font outlines, so digits, accents and descenders are not clipped by underestimated PDF font-height metadata. Glyph geometry is cached per page and follows crop/rotation and zoom transforms.
 - On phones and short windows, voice filters and model controls scroll independently while the voice list retains most of the available space. Selecting a provider that does not report gender (such as installed Samsung/Google engines) clears unsupported gender filters instead of hiding its voices.
 - Voice selection is saved by both engine and voice ID, so identical Google and Samsung voice IDs cannot select or check the wrong provider after reopening the app.
 - Use Android's **Share** or selected-text **Read aloud** action to send text into Speakaloud.

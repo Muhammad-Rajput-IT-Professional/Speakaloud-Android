@@ -30,3 +30,4 @@ jobs:
         with:
           name: Speakaloud-Android
           path: dist\Speakaloud-Android.apk
+          retention-days: 7

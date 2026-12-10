@@ -24,6 +24,59 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class PdfInteractionTest {
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun highlightBoundsCoverActualDigitsAccentsAndDescendersDespiteShortFontMetrics() {
+        PDFBoxResourceLoader.init(ApplicationProvider.getApplicationContext())
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(300f, 300f))
+            document.addPage(page)
+            val descriptor = com.tom_roush.pdfbox.pdmodel.font.PDFontDescriptor(COSDictionary()).apply {
+                fontName = "Times-Roman"
+                capHeight = 250f
+                ascent = 800f
+                descent = -200f
+            }
+            val font = PDType1Font(COSDictionary(PDType1Font.TIMES_ROMAN.cosObject).apply {
+                setItem(COSName.FONT_DESC, descriptor)
+            })
+            val value = "33 \u00c1gyp"
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(font, 60f)
+                stream.newLineAtOffset(25f, 150f)
+                stream.showText(value)
+                stream.endText()
+            }
+            val extracted = PositionedPdfText.extract(document, 0)
+            assertEquals(listOf("33", "\u00c1gyp"),
+                extracted.words.map { extracted.text.substring(it.start, it.end) })
+            val ink = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888)
+            ink.eraseColor(android.graphics.Color.WHITE)
+            val canvas = android.graphics.Canvas(ink)
+            val paint = android.graphics.Paint().apply { color = android.graphics.Color.BLACK }
+            var x = 25f
+            value.forEach { character ->
+                canvas.save()
+                canvas.translate(x, 150f)
+                canvas.scale(60f * font.fontMatrix.scaleX, -60f * font.fontMatrix.scaleY)
+                canvas.drawPath(font.getPath(font.encoding.getName(character.code)), paint)
+                canvas.restore()
+                x += font.getWidth(character.code) * 0.06f
+            }
+            var inkPixels = 0
+            for (y in 0 until ink.height) for (x in 0 until ink.width) {
+                if (ink.getPixel(x, y) != android.graphics.Color.WHITE) {
+                    inkPixels++
+                    assertTrue("Visible glyph pixel ($x, $y) is outside the highlight",
+                        extracted.words.any { it.bounds.contains(x + 0.5f, y + 0.5f) })
+                }
+            }
+            assertTrue(inkPixels > 500)
+            ink.recycle()
+        }
+    }
+
     @Test fun reorderedInlineArabicKeepsEnglishNumbersSymbolsAndIndividualWordGeometry() {
         PDFBoxResourceLoader.init(ApplicationProvider.getApplicationContext())
         PDDocument().use { document ->
