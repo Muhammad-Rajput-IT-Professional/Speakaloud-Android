@@ -37,7 +37,7 @@ class AndroidIntegrationTest {
 
     @Test fun desktopRulesAndCustomPronunciationsCompose() {
         val rules = SpeechRules(context)
-        rules.dictionary = "AKS = Azure Kubernetes Service"
+        rules.customRules = listOf(PronunciationRule("AKS", "Azure Kubernetes Service"))
         assertEquals("Azure Monitor Agent and Azure Kubernetes Service for example", rules.apply("AMA and AKS e.g. [1, 2]"))
         rules.defaultsEnabled = false
         assertEquals("AMA Azure Kubernetes Service [1]", rules.apply("AMA AKS [1]"))
@@ -247,6 +247,54 @@ class AndroidIntegrationTest {
             assertTrue(page.continuous)
         } finally {
             controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun deletingOpenLibraryDocumentClosesReaderAndKeepsDraftAndOtherFiles() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val library = java.io.File(activity.filesDir, "library").apply { mkdirs() }
+            val selected = java.io.File(library, "delete-selected.pdf").apply { writeText("test fixture") }
+            val retained = java.io.File(library, "delete-retained.txt").apply { writeText("Keep this") }
+            val outside = java.io.File(activity.filesDir, "outside-library.txt").apply { writeText("Keep outside") }
+            findEditor(activity.window.decorView)!!.setText("Keep my draft")
+            controller.pause()
+            val draft = java.io.File(activity.filesDir, "draft.html").readText()
+            val prefs = activity.getSharedPreferences("reader", Context.MODE_PRIVATE)
+            prefs.edit().putString("pdfFile", selected.name)
+                .putInt("pdfPage:${selected.name}", 3).putInt("pdfCursor:${selected.name}", 42)
+                .putInt("pdfPage:${retained.name}", 7).commit()
+            val field = MainActivity::class.java.getDeclaredField("pdfFile").apply { isAccessible = true }
+            field.set(activity, selected)
+            val delete = MainActivity::class.java.getDeclaredMethod(
+                "deleteLibraryFiles", List::class.java, kotlin.jvm.functions.Function1::class.java,
+            ).apply { isAccessible = true }
+            var message = ""
+            val completed: (String) -> Unit = { message = it }
+            delete.invoke(activity, listOf(outside), completed)
+            assertTrue(outside.exists())
+            assertEquals(selected, field.get(activity))
+            delete.invoke(activity, listOf(selected), completed)
+            val worker = MainActivity::class.java.getDeclaredField("documents").apply { isAccessible = true }
+                .get(activity) as java.util.concurrent.ExecutorService
+            worker.submit {}.get(10, java.util.concurrent.TimeUnit.SECONDS)
+            assertFalse(prefs.contains("pdfPage:${selected.name}"))
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertFalse(selected.exists())
+            assertTrue(retained.exists())
+            assertTrue(outside.exists())
+            assertNull(field.get(activity))
+            assertFalse(prefs.contains("pdfFile"))
+            assertFalse(prefs.contains("pdfPage:${selected.name}"))
+            assertFalse(prefs.contains("pdfCursor:${selected.name}"))
+            assertEquals(7, prefs.getInt("pdfPage:${retained.name}", -1))
+            assertEquals(draft, java.io.File(activity.filesDir, "draft.html").readText())
+            assertTrue(message.contains("1 library item"))
+            retained.delete()
+            outside.delete()
+        } finally {
+            controller.stop().destroy()
         }
     }
 

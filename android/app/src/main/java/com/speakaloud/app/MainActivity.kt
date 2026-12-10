@@ -1042,13 +1042,14 @@ class MainActivity : Activity(), SpeechController.Listener {
     }
 
     private fun showLibrary() {
-        val files = library.listFiles()?.filter { it.extension in listOf("pdf", "html", "txt") }
-            ?.sortedByDescending { it.lastModified() }.orEmpty()
-        if (files.isEmpty()) { onStatus("Your imported PDFs, texts, and saved notes will appear here."); return }
-        AlertDialog.Builder(this).setTitle("Library")
-            .setItems(files.map { it.nameWithoutExtension }.toTypedArray()) { _, index ->
-                val file = files[index]
-                if (file.extension == "pdf") openPdf(file, prefs.getInt("pdfPage:${file.name}", 0)) else {
+        LibraryDialog.show(this,
+            load = {
+                library.listFiles()?.filter { it.isFile && it.extension in listOf("pdf", "html", "txt") }
+                    ?.sortedByDescending { it.lastModified() }.orEmpty()
+            },
+            open = { file ->
+                if (file.extension == "pdf") openPdf(file, prefs.getInt("pdfPage:${file.name}", 0))
+                else {
                     archiveDraft()
                     showNotes()
                     editor.setText(if (file.extension == "html")
@@ -1056,7 +1057,37 @@ class MainActivity : Activity(), SpeechController.Listener {
                     editor.setSelection(0)
                     saveDraft()
                 }
-            }.setNegativeButton("Close", null).show()
+            },
+            delete = ::deleteLibraryFiles,
+        )
+    }
+
+    private fun deleteLibraryFiles(files: List<File>, completed: (String) -> Unit) {
+        val targets = files.distinct()
+        if (targets.any { it.canonicalFile.parentFile != library.canonicalFile ||
+                it.extension !in listOf("pdf", "html", "txt") }
+        ) {
+            completed("Only documents in this app's library can be removed.")
+            return
+        }
+        if (pdfFile in targets) showNotes()
+        documents.execute {
+            val removed = targets.filter { runCatching { it.isFile && it.delete() }.getOrDefault(false) }
+            prefs.edit().apply {
+                removed.forEach { file ->
+                    remove("pdfPage:${file.name}")
+                    remove("pdfCursor:${file.name}")
+                }
+            }.apply()
+            main.post {
+                if (destroyed) return@post
+                val failed = targets.size - removed.size
+                val message = if (failed == 0) "${removed.size} library item(s) removed."
+                    else "${removed.size} removed; $failed could not be removed."
+                onStatus(message)
+                completed(message)
+            }
+        }
     }
 
     private fun more() {
@@ -1094,60 +1125,10 @@ class MainActivity : Activity(), SpeechController.Listener {
     }
 
     private fun editRules() {
-        val input = EditText(this).apply {
-            gravity = Gravity.TOP
-            minLines = 5
-            hint = "term = spoken words\nOne rule per line"
-            setText(rules.dictionary)
+        PronunciationDialog.show(this, rules, readingText().take(160)) {
+            stopReading()
+            onStatus("Pronunciation rules saved.")
         }
-        val defaults = CheckBox(this).apply {
-            text = "Use built-in pronunciation rules"
-            isChecked = rules.defaultsEnabled
-        }
-        val sample = EditText(this).apply {
-            hint = "Test pronunciation here"
-            setText(readingText().take(160))
-            minLines = 2
-        }
-        val preview = label("", 14, Color.LTGRAY)
-        fun updatePreview() {
-            preview.text = try {
-                rules.apply(sample.text.toString(), input.text.toString(), defaults.isChecked)
-            } catch (error: IllegalArgumentException) {
-                error.message
-            }
-        }
-        val watcher = object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { updatePreview() }
-            override fun afterTextChanged(s: Editable?) {}
-        }
-        input.addTextChangedListener(watcher)
-        sample.addTextChangedListener(watcher)
-        defaults.setOnCheckedChangeListener { _, _ -> updatePreview() }
-        updatePreview()
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(8))
-            addView(defaults)
-            addView(input)
-            addView(sample)
-            addView(preview)
-        }
-        val dialog = AlertDialog.Builder(this).setTitle("Pronunciation")
-            .setView(layout).setPositiveButton("Save", null).setNegativeButton("Cancel", null).create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                try {
-                    rules.dictionary = input.text.toString()
-                    rules.defaultsEnabled = defaults.isChecked
-                    stopReading()
-                    dialog.dismiss()
-                    onStatus("Pronunciation rules saved.")
-                } catch (error: IllegalArgumentException) { input.error = error.message }
-            }
-        }
-        dialog.show()
     }
 
     override fun onPause() {

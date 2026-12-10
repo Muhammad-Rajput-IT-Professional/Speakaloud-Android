@@ -25,6 +25,14 @@ Download **Speakaloud-Android.apk** from the latest stable [release](https://git
 - Use Android's **Share** or selected-text **Read aloud** action to send text into Speakaloud.
 - Notes, reading positions and pronunciation rules are saved locally. Playback audio is temporary.
 
+## Library and pronunciation
+
+Open **Menu > Library** to reopen a document or saved note. Use its **X** to remove one item, or **Clear library** to remove all listed items. Both require confirmation. Only app-owned library copies and their saved reading positions are removed; your original files, current note draft and voice models are kept.
+
+Open **Menu > Tools > Pronunciation rules**. Each custom rule has **Detected text** on the left and **Speak as** on the right, with an individual **Regex** checkbox on the detection side. For example, enter `PBUH` on the left and `Peace Be Upon Him` on the right. Leave Regex off for a literal whole-word/phrase match, or enable it for patterns such as `\bP\.?B\.?U\.?H\b\.?`, matching both `PBUH` and `P.B.U.H.`. Both modes ignore case. **Speak as** is always plain text, not a regex replacement expression; leave it empty to skip a match.
+
+**Also apply built-in rules** controls only the bundled abbreviation and citation-cleanup rules. **Your custom rules always remain active**, even when this switch is off. Custom rules run first, top to bottom, so a custom abbreviation expansion takes precedence over the same built-in abbreviation. Existing custom rules are retained as literal rules. Use the live test preview before saving; Cancel keeps your previous settings.
+
 ## Voices
 
 Open **Voice & language** at the top right. Filter by provider, language/locale or gender, and search by voice name or quality. Tap a voice to select it; the picker stays open.
