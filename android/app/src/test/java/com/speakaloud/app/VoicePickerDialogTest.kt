@@ -8,6 +8,7 @@ import android.widget.EditText
 import android.widget.Button
 import android.widget.ListView
 import android.widget.Spinner
+import android.widget.ScrollView
 import android.widget.TextView
 import com.speakaloud.app.speech.VoiceChoice
 import com.speakaloud.app.speech.VoiceGender
@@ -150,6 +151,85 @@ class VoicePickerDialogTest {
             dialog = ShadowAlertDialog.getLatestAlertDialog()
             views = descendants(dialog.window!!.decorView)
             assertEquals(0, views.filterIsInstance<ListView>().single().adapter.count)
+            dialog.dismiss()
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w384dp-h824dp-xxhdpi")
+    fun phoneKeepsVoiceRowsVisibleAndModelControlsScrollable() {
+        assertCompactListVisible(140)
+    }
+
+    @Test
+    @Config(qualifiers = "w824dp-h384dp-xxhdpi")
+    fun shortLandscapeWindowCannotCollapseTheVoiceList() {
+        assertCompactListVisible(60)
+    }
+
+    private fun assertCompactListVisible(minimumDp: Int) {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val voice = VoiceChoice("device", "Speech Recognition and Synthesis from Google · English " +
+            "(United States) · a-long-installed-voice-identifier · Managed in Android TTS settings",
+            "android:com.google.android.tts", languageTag = "en-US")
+        try {
+            VoicePickerDialog.show(activity, listOf(voice), voice.id) {}
+            shadowOf(Looper.getMainLooper()).idle()
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            val decor = dialog.window!!.decorView
+            val attributes = dialog.window!!.attributes
+            decor.measure(View.MeasureSpec.makeMeasureSpec(attributes.width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(attributes.height, View.MeasureSpec.EXACTLY))
+            decor.layout(0, 0, attributes.width, attributes.height)
+            shadowOf(Looper.getMainLooper()).idle()
+            val views = descendants(decor)
+            val list = views.filterIsInstance<ListView>().single()
+            assertTrue("Voice list collapsed to ${list.height}px",
+                list.height >= (minimumDp * activity.resources.displayMetrics.density).toInt())
+            assertTrue("At least one actual voice must be laid out below its header", list.childCount >= 2)
+            val deleteAll = views.filterIsInstance<Button>().single { it.text == "Delete all local models" }
+            val management = views.filterIsInstance<ScrollView>().single { deleteAll in descendants(it) }
+            assertTrue(management.canScrollVertically(1))
+            management.scrollTo(0, management.getChildAt(0).height)
+            assertTrue(management.canScrollVertically(-1))
+            assertTrue(deleteAll.getGlobalVisibleRect(android.graphics.Rect()))
+            dialog.dismiss()
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun switchingToSamsungClearsUnsupportedGenderInsteadOfHidingItsVoices() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val edge = VoiceChoice("edge", "Edge male", "edge", languageTag = "en-US", gender = VoiceGender.MALE)
+        val samsung = VoiceChoice("samsung", "Samsung English", "android:com.samsung.SMT", languageTag = "en-US")
+        try {
+            VoicePickerDialog.show(controller.get(), listOf(edge, samsung), edge.id) {}
+            shadowOf(Looper.getMainLooper()).idle()
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            val views = descendants(dialog.window!!.decorView)
+            val spinners = views.filterIsInstance<Spinner>()
+            val provider = spinners.single { it.contentDescription == "Engine / provider" }
+            val gender = spinners.single { it.contentDescription == "Gender" }
+            fun selectProvider(name: String) {
+                provider.setSelection((0 until provider.count).single { provider.adapter.getItem(it) == name })
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+            selectProvider("Edge")
+            gender.setSelection(2)
+            shadowOf(Looper.getMainLooper()).idle()
+            selectProvider("Samsung")
+            assertEquals("All genders", gender.selectedItem)
+            assertFalse(gender.isEnabled)
+            val list = views.filterIsInstance<ListView>().single()
+            assertEquals(2, list.adapter.count)
+            assertEquals("Samsung (1)", (list.adapter.getView(0, null, list) as TextView).text)
+            assertTrue(views.filterIsInstance<TextView>().any { it.text.contains("Gender not reported by Samsung") })
+            selectProvider("Edge")
+            assertTrue(gender.isEnabled)
             dialog.dismiss()
         } finally {
             controller.pause().stop().destroy()

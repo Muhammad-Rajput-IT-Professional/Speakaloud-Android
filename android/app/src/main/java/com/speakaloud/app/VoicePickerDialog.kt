@@ -51,6 +51,7 @@ object VoicePickerDialog {
         val width = minOf(dp(960), (bounds.width() * 0.94f).toInt())
         val height = minOf(dp(840), (bounds.height() * 0.9f).toInt())
         val wide = width >= dp(600)
+        val compact = !wide || height < dp(600)
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(4), dp(16), 0)
@@ -66,10 +67,11 @@ object VoicePickerDialog {
         }
         val filterScroll = ScrollView(activity).apply {
             isFillViewport = true
+            isScrollbarFadingEnabled = !compact
             addView(filterRow)
         }
-        root.addView(filterScroll, LinearLayout.LayoutParams(-1,
-            minOf(dp(if (wide) 84 else 252), (height * 0.35f).toInt())))
+        root.addView(filterScroll, if (compact) LinearLayout.LayoutParams(-1, 0, 1f)
+            else LinearLayout.LayoutParams(-1, dp(84)))
         val providers = voices.map { it.provider }.distinct().sorted()
         val languages = VoiceBrowser.languages(voices)
         fun selector(label: String, options: List<String>): Spinner {
@@ -110,7 +112,7 @@ object VoicePickerDialog {
             contentDescription = "Available voices"
             dividerHeight = dp(1)
         }
-        root.addView(results, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(results, LinearLayout.LayoutParams(-1, 0, if (compact) 3f else 1f))
         val adapter = VoiceAdapter(activity, selectedId)
         results.adapter = adapter
         var selected = voices.firstOrNull { it.id == selectedId }
@@ -118,25 +120,33 @@ object VoicePickerDialog {
         var modelsReady = false
         var testing = false
         var deleting = false
+        val management = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val managementScroll = ScrollView(activity).apply {
+            isScrollbarFadingEnabled = !compact
+            addView(management)
+        }
         val details = TextView(activity).apply { setPadding(dp(4), dp(6), dp(4), dp(2)) }
-        root.addView(details)
+        management.addView(details)
         val feedback = TextView(activity).apply {
             text = "Test uses a short sample at normal speed. Edge previews require internet."
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             setPadding(dp(4), dp(2), dp(4), dp(4))
         }
-        root.addView(feedback)
+        if (compact) management.addView(feedback, 0) else management.addView(feedback)
         val buttons = LinearLayout(activity).apply {
             orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
         }
         val test = Button(activity)
         val delete = Button(activity).apply { text = "Delete voice model" }
         val deleteAll = Button(activity).apply { text = "Delete all local models" }
-        listOf(test, delete, deleteAll).forEach {
+        if (compact) management.addView(test, 0)
+        (if (compact) listOf(delete, deleteAll) else listOf(test, delete, deleteAll)).forEach {
             buttons.addView(it, if (wide) LinearLayout.LayoutParams(0, -2, 1f)
                 else LinearLayout.LayoutParams(-1, -2))
         }
-        root.addView(buttons)
+        management.addView(buttons)
+        root.addView(managementScroll, if (compact) LinearLayout.LayoutParams(-1, 0, 1f)
+            else LinearLayout.LayoutParams(-1, -2))
         val dialog = AlertDialog.Builder(activity)
             .setTitle("Choose a voice")
             .setView(root)
@@ -214,11 +224,18 @@ object VoicePickerDialog {
         delete.setOnClickListener { selected?.let { confirmDelete(it) } }
         deleteAll.setOnClickListener { confirmDelete(null) }
         fun refresh() {
+            val selectedProvider = providers.getOrNull(provider.selectedItemPosition - 1)
+            val providerVoices = voices.filter { selectedProvider == null || it.provider == selectedProvider }
+            val reportedGender = providerVoices.any { it.gender != VoiceGender.NOT_PROVIDED }
+            val chosenGender = VoiceGender.entries.getOrNull(gender.selectedItemPosition - 1)
+            val supportedGender = chosenGender?.takeIf { value -> providerVoices.any { it.gender == value } }
+            if (chosenGender != null && (!reportedGender || supportedGender == null)) gender.setSelection(0)
+            gender.isEnabled = reportedGender
             val groups = VoiceBrowser.groups(voices, VoiceFilter(
                 query = search.text.toString(),
-                provider = providers.getOrNull(provider.selectedItemPosition - 1),
+                provider = selectedProvider,
                 language = languages.getOrNull(language.selectedItemPosition - 1),
-                gender = VoiceGender.entries.getOrNull(gender.selectedItemPosition - 1),
+                gender = supportedGender.takeIf { reportedGender },
             ))
             adapter.rows = groups.flatMap { group ->
                 listOf(VoiceRow("${group.provider} (${group.voices.size})")) +
@@ -226,7 +243,8 @@ object VoicePickerDialog {
             }
             val count = groups.sumOf { it.voices.size }
             summary.text = if (count == 0) "No matching voices. Try changing the filters."
-                else "$count of ${voices.size} voices · ${groups.size} providers"
+                else "$count of ${voices.size} voices · ${groups.size} providers" +
+                    if (selectedProvider != null && !reportedGender) "\nGender not reported by $selectedProvider." else ""
             adapter.notifyDataSetChanged()
             results.setSelection(0)
         }
