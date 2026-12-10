@@ -59,11 +59,11 @@ object PositionedPdfText {
                     fontSamples.getOrPut(font) { mutableListOf() } += items.joinToString("") { it.unicode }
                     if (checkedFonts.add(font) && hasArabicMapping(items.first().font)) arabicFontHints += font
                 }
-                fontRuns += (start until start + text.length) to byFont.mapValues { (_, items) ->
-                    items.joinToString("") { it.unicode }
-                }
                 val values = positions.map { Normalizer.normalize(it.unicode, Normalizer.Form.NFKC) }
                 if (values.joinToString("") != text) {
+                    fontRuns += (start until start + text.length) to byFont.mapValues { (_, items) ->
+                        items.joinToString("") { it.unicode }
+                    }
                     // PDFBox may reorder RTL text or normalize ligatures. Preserve its logical word and its full geometry.
                     val box = RectF()
                     positions.forEach { box.union(bounds(it, crop.width, crop.height, rotation)) }
@@ -73,6 +73,7 @@ object PositionedPdfText {
                 var offset = start
                 positions.forEachIndexed { index, position ->
                     val value = values[index]
+                    fontRuns += (offset until offset + value.length) to mapOf(position.font.name to position.unicode)
                     if (value.any { !it.isWhitespace() }) {
                         glyphs += PdfWord(offset, offset + value.length, bounds(position, crop.width, crop.height, rotation))
                     }
@@ -107,9 +108,16 @@ object PositionedPdfText {
 
     internal fun arabicFonts(samples: Map<String, List<String>>, hints: Set<String> = emptySet()): Set<String> =
         samples.filter { (font, words) ->
-            // Legacy Arabic fonts can map other glyphs to ASCII; only classify fonts without genuine Latin words.
+            val characters = words.joinToString("").codePoints().toArray()
+            val broken = characters.count {
+                Character.getType(it) == Character.CONTROL.toInt() && it != 9 && it != 10 && it != 13
+            }
+            val latin = characters.count { Character.isLetter(it) &&
+                Character.UnicodeScript.of(it) == Character.UnicodeScript.LATIN }
+            // Broken legacy encodings can accidentally spell Latin pairs among mostly control glyphs.
+            val corrupted = broken >= 3 && broken > latin
             (font in hints || words.any { word -> word.codePoints().anyMatch(PdfSpeechText::isArabic) }) &&
-                words.none { word -> Regex("\\p{IsLatin}{2,}").containsMatchIn(word) }
+                (corrupted || words.none { word -> Regex("\\p{IsLatin}{2,}").containsMatchIn(word) })
         }.keys
 
     internal fun isArabicRun(fonts: Map<String, String>, arabicFonts: Set<String>): Boolean =
@@ -131,7 +139,7 @@ object PositionedPdfText {
                 else if (Character.isLetter(cp) && Character.UnicodeScript.of(cp) == Character.UnicodeScript.LATIN) latin++
             }
         }
-        return arabic >= 3 && arabic > latin * 2
+        return arabic >= 2 && arabic > latin * 2
     }
 
     private fun bounds(position: TextPosition, width: Float, height: Float, rotation: Int): RectF {

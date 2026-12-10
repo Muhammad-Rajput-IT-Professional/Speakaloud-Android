@@ -24,6 +24,55 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class PdfInteractionTest {
+    @Test fun inlineLegacyArabicSymbolsAreSkippedWithoutRemovingEnglishHashes() {
+        PDFBoxResourceLoader.init(ApplicationProvider.getApplicationContext())
+        PDDocument().use { document ->
+            val page = PDPage()
+            document.addPage(page)
+            val cmap = document.document.createCOSStream().apply {
+                createOutputStream().use {
+                    it.write(("""
+                        /CIDInit /ProcSet findresource begin
+                        12 dict begin begincmap
+                        /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+                        /CMapName /InlineArabic def /CMapType 2 def
+                        1 begincodespacerange <00> <ff> endcodespacerange
+                        2 beginbfchar <01> <0627> <02> <0628> endbfchar
+                        endcmap CMapName currentdict /CMap defineresource pop end end
+                    """).trimIndent().toByteArray(Charsets.US_ASCII))
+                }
+            }
+            val legacy = PDType1Font(COSDictionary(PDType1Font.HELVETICA.cosObject).apply {
+                setName(COSName.BASE_FONT, "InlineArabic")
+                setInt(COSName.FIRST_CHAR, 1)
+                setInt(COSName.LAST_CHAR, 154)
+                setItem(COSName.TO_UNICODE, cmap)
+            })
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 18f)
+                stream.newLineAtOffset(60f, 700f)
+                stream.showText("English")
+                stream.setFont(legacy, 18f)
+                stream.showText("#")
+                stream.setFont(PDType1Font.HELVETICA, 18f)
+                stream.showText(". Keep C#, #12 and #topic.")
+                stream.endText()
+            }
+            val extracted = PositionedPdfText.extract(document, 0)
+            val prepared = PdfSpeechText.prepare(extracted, "en-US")
+            assertEquals("English . Keep C#, #12 and #topic.", prepared.text)
+            assertEquals(3, prepared.text.count { it == '#' })
+            val original = extracted.text.indexOf('#')
+            assertTrue(extracted.englishExcludedRanges.any { original in it })
+            assertTrue(prepared.sourceRanges().none { original in it })
+            val englishHash = prepared.text.indexOf("C#")
+            val range = prepared.sourceRanges(englishHash, englishHash + 2).single()
+            assertEquals("C#", extracted.text.substring(range.first, range.last + 1))
+            assertEquals(extracted.text.trim(), PdfSpeechText.prepare(extracted, "ar-SA").text)
+        }
+    }
+
     @Test fun legacyArabicWhitespaceGlyphsCannotJoinIntoFakeLatinWords() {
         PDFBoxResourceLoader.init(ApplicationProvider.getApplicationContext())
         PDDocument().use { document ->

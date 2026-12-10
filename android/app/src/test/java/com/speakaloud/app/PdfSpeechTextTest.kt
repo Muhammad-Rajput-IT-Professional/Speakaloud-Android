@@ -107,4 +107,14 @@ class PdfSpeechTextTest {
         assertTrue(PositionedPdfText.isArabicRun(mapOf("legacy" to "<7", "latin" to "-"), setOf("legacy")))
         assertFalse(PositionedPdfText.isArabicRun(mapOf("legacy" to "<7", "latin" to "By"), setOf("legacy")))
     }
+
+    @Test fun corruptedArabicEncodingCanContainAccidentalLatinPairsWithoutHidingRealEnglishFonts() {
+        val controls = "\u0004\u0004\u0015\u0018\u0004"
+        val samples = mapOf(
+            "legacy" to listOf(controls, "AB", "#"),
+            "shared" to listOf("\u0627\u0628", "We go by bus.", controls),
+            "unknown" to listOf(controls, "AB"),
+        )
+        assertEquals(setOf("legacy"), PositionedPdfText.arabicFonts(samples, setOf("legacy", "shared")))
+    }
 }
