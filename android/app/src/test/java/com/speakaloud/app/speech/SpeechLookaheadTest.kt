@@ -33,4 +33,13 @@ class SpeechLookaheadTest {
         assertEquals(0, SpeechLookahead.next(listOf(
             SpeechLookahead.Page(0, true, playingMillis = 5_000), page(0), page(0))))
     }
+
+    @Test fun longPlayingClipStillLeavesAQueuedClipToWakeProductionLater() {
+        assertEquals(1, SpeechLookahead.next(listOf(
+            SpeechLookahead.Page(0, true, playingMillis = 180_000), page(0), page(0))))
+        assertEquals(0, SpeechLookahead.next(listOf(
+            SpeechLookahead.Page(0, true, playingMillis = 180_000), page(60_000), page(30_000))))
+        assertNull(SpeechLookahead.next(listOf(
+            SpeechLookahead.Page(100_000, true, playingMillis = 180_000), page(60_000), page(30_000))))
+    }
 }

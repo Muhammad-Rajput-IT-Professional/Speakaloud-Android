@@ -10,6 +10,7 @@ internal object SpeechLookahead {
                 if (page.canGenerate && page.bufferedMillis + page.playingMillis < budgets[index]) return index
             }
         }
-        return null
+        // Playback wakes production when taking a clip; never leave it waiting behind a long playing clip.
+        return pages.firstOrNull()?.takeIf { it.canGenerate && it.bufferedMillis == 0L }?.let { 0 }
     }
 }
