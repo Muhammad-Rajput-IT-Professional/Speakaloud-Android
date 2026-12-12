@@ -23,6 +23,15 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Robolectric
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.Shadows.shadowOf
+import com.speakaloud.app.speech.SpeechController
+import com.speakaloud.app.speech.SpeechRequest
+import com.speakaloud.app.speech.PreparedSpeech
+import com.speakaloud.app.speech.VoiceChoice
+import com.speakaloud.app.speech.WordTiming
+import com.speakaloud.app.speech.SpeechMark
+import org.robolectric.shadows.ShadowMediaPlayer
+import org.robolectric.shadows.util.DataSource
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -75,6 +84,116 @@ class AndroidIntegrationTest {
             }
             val targets = context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
             assertTrue("Missing $action entry point", targets.any { it.activityInfo.name == MainActivity::class.java.name })
+            if (action == Intent.ACTION_PROCESS_TEXT) {
+                assertEquals("Speakaloud", targets.single().loadLabel(context.packageManager).toString())
+            }
+        }
+
+    }
+
+    @Test fun pronunciationMappingKeepsWordJumpsCorrectAfterExpansionsAndDeletions() {
+        val rules = SpeechRules(context)
+        rules.save(listOf(PronunciationRule("TTYL", "Talk To You Later"),
+            PronunciationRule("REMOVE", "")), false)
+        val source = "Hello Jennie, I will TTYL. REMOVE Then continue."
+        val mapped = rules.transform(source)
+        assertEquals("Hello Jennie, I will Talk To You Later. Then continue.", mapped.text)
+        assertEquals(mapped.text.indexOf("Talk"), mapped.offsetAt(source.indexOf("TTYL")))
+        assertEquals(mapped.text.indexOf("continue"), mapped.offsetAt(source.indexOf("continue")))
+        val start = mapped.text.indexOf("continue")
+        assertEquals(source.indexOf("continue") until source.indexOf("continue") + 8,
+            mapped.sourceRange(start, start + 8))
+        assertEquals(source.indexOf("TTYL") until source.indexOf("TTYL") + 4,
+            mapped.sourceRange(mapped.text.indexOf("Talk"), mapped.text.indexOf("Talk") + 4))
+        val zeroWidth = rules.transform("abc", listOf(PronunciationRule("^", "Prefix ", true)), false)
+        assertEquals("Prefix abc", zeroWidth.text)
+        assertEquals(0, zeroWidth.offsetAt(0))
+    }
+
+    @Test fun pdfParagraphNavigationIgnoresWrappedLinesAndRecognizesSpacingAndIndentation() {
+        val lines = listOf("First line continues", "with another printed line.", "Still same paragraph.",
+            "Second paragraph begins.", "and keeps flowing.", "Third paragraph.")
+        val source = lines.joinToString("\n")
+        var offset = 0
+        val top = listOf(10f, 30f, 50f, 90f, 110f, 130f)
+        val words = lines.mapIndexed { index, line ->
+            val start = offset
+            offset += line.length + 1
+            PdfWord(start, start + line.length, android.graphics.RectF(
+                if (index == 5) 30f else 10f, top[index], 250f, top[index] + 14f))
+        }
+        val page = PdfPageText(source, 600f, 800f, words)
+        assertEquals(listOf(0, source.indexOf("Second"), source.indexOf("Third")), page.paragraphStarts())
+        assertFalse(PdfSpeechText.prepare(page, "en-US").text.contains('\n'))
+    }
+
+    @Test fun mediaControlsJumpBySentenceAndParagraphWithinTheSamePreparedRequest() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            fun field(name: String) = MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }
+            val editor = findEditor(activity.window.decorView)!!
+            val text = "First sentence. Second sentence.\n\nNext paragraph continues\n\nLast paragraph ends."
+            editor.setText(text)
+            editor.setSelection(0)
+            val voice = VoiceChoice("test", "Fixture", "android:test", languageTag = "en-US")
+            field("selectedVoice").set(activity, voice)
+            val speech = field("speech").get(activity) as SpeechController
+            SpeechController::class.java.getDeclaredField("discoveryVersion").apply { isAccessible = true }
+                .let { it.setInt(speech, it.getInt(speech) + 1) }
+            val request = SpeechRequest(text.replace("\n\n", " "), voice, 1f,
+                java.io.File(context.cacheDir, "main-prepared").apply { mkdirs() })
+            request.chunks.forEachIndexed { index, chunk ->
+                val file = java.io.File(request.directory, "fixture-$index.wav").apply { writeText("audio fixture") }
+                ShadowMediaPlayer.addMediaInfo(DataSource.toDataSource(file.absolutePath),
+                    ShadowMediaPlayer.MediaInfo(60_000, 0))
+                val marks = WordTiming.words(chunk).mapIndexed { i, word ->
+                    SpeechMark(i * 500L, word.start, word.end)
+                }
+                request.session.audio.put(PreparedSpeech(file, chunk, marks, 60_000))
+                request.generatedThrough = chunk.end
+            }
+            request.session.audio.finish()
+            request.finished()
+            SpeechController::class.java.getDeclaredField("upcoming").apply { isAccessible = true }
+                .set(speech, listOf(request))
+            val views = descendants(activity.window.decorView)
+            views.single { it.contentDescription == "Read" }.performClick()
+            val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3)
+            while (!request.session.startedPlayback) {
+                check(System.nanoTime() < deadline)
+                shadowOf(android.os.Looper.getMainLooper()).idle()
+                Thread.sleep(2)
+            }
+            views.single { it.contentDescription == "Skip sentence" }.performClick()
+            assertEquals(text.indexOf("Second"), editor.selectionStart)
+            views.single { it.contentDescription == "Skip paragraph" }.performClick()
+            assertEquals(text.indexOf("Next"), editor.selectionStart)
+            assertEquals(request.text, (field("readingQueue").get(activity) as ReadingText.Queue).text)
+            assertSame(request, SpeechController::class.java.getDeclaredField("activeRequest")
+                .apply { isAccessible = true }.get(speech))
+            val image = field("pdfImage").get(activity) as PdfPageView
+            image.setPage(PdfPageText(text, 640f, 350f, emptyList()),
+                android.graphics.Bitmap.createBitmap(640, 350, android.graphics.Bitmap.Config.ARGB_8888))
+            field("pdfFile").set(activity, java.io.File(context.filesDir, "prepared-fixture.pdf"))
+            image.onWordDoubleTap!!.invoke(text.indexOf("Second"))
+            assertEquals(request.text, (field("readingQueue").get(activity) as ReadingText.Queue).text)
+            assertSame(request, SpeechController::class.java.getDeclaredField("activeRequest")
+                .apply { isAccessible = true }.get(speech))
+            field("pdfFile").set(activity, null)
+            editor.setSelection(0)
+            MainActivity::class.java.declaredMethods.single { it.name == "readFromCursor" }
+                .apply { isAccessible = true }.invoke(activity, null)
+            val queue = field("readingQueue").get(activity) as ReadingText.Queue
+            activity.onRange(queue.text.indexOf("Last"), queue.text.indexOf("Last") + 4)
+            assertEquals(text.indexOf("Next"), editor.selectionStart)
+            assertEquals(text.indexOf("Last"), field("readingCursor").getInt(activity))
+            views.single { it.contentDescription == "Skip paragraph" }.performClick()
+            assertFalse(field("playing").getBoolean(activity))
+            views.single { it.contentDescription == "Stop" }.performClick()
+        } finally {
+            controller.pause().stop().destroy()
         }
     }
 

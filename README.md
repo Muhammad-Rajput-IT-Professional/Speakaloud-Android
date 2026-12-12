@@ -13,6 +13,8 @@ Download **Speakaloud-Android.apk** from the latest stable [release](https://git
 - Open **Menu > PDF options** for **Dark PDF**, **Continuous scrolling**, the table of contents and fit-width reset. Dark PDF changes white paper to black and inverts text/colors for contrast without changing the file, word positions or cached page images. Both appearance and scrolling preferences are remembered; continuous mode keeps only nearby page images in memory.
 - The main menu shows only document/library navigation, PDF options when a PDF is open, and Tools. Voice and speed controls stay in the top bar rather than being duplicated in the menu; note saving appears in Tools only while editing notes.
 - Pages turn automatically while reading. Speech reflows printed lines and prepares the next two pages and their audio without blocking on a full current-page buffer.
+- Bottom media icons provide Play/Pause, Stop, Skip sentence (fast-forward) and Skip paragraph (next-track); the two skip controls sit beside the bottom-right PDF page arrows. Long-press an icon for its label. PDF paragraph navigation uses blank lines, larger line spacing and first-line indentation, not ordinary printed line wraps.
+- Skipping and double-tapping seek through already-prepared audio using word timings, including prepared upcoming pages. Recent clips are retained for backward jumps and deleted when the reading session ends; voice, speed and pronunciation changes cannot reuse incompatible audio. Unprepared distant jumps generate from the target chunk instead of repeating all preceding text, while preserving compatible upcoming-page preparation.
 - Edge audio is prepared independently for each of those three pages, so a slow request or reconnect cannot block the other pages. Lookahead includes the audio still playing and rolls forward at each page turn; local model synthesis remains serialized.
 - Piper and Kokoro highlight individual words using offline acoustic alignment. Installed Android engines, including Samsung, use the same local alignment for English speech when their native timings are missing or sentence-level. Very short or unresolved audio uses estimated phoneme-weighted word timing. The approximately 49 MB English alignment package is included in the APK and installed locally on first use; voice models still download separately.
 - For English voices, Arabic script and detected legacy Arabic-font fragments are excluded without removing the English translation. Scanned/image-only pages need OCR.
@@ -23,7 +25,7 @@ Download **Speakaloud-Android.apk** from the latest stable [release](https://git
 - Highlight bounds include the actual font outlines, so digits, accents and descenders are not clipped by underestimated PDF font-height metadata. Glyph geometry is cached per page and follows crop/rotation and zoom transforms.
 - On phones and short windows, voice filters and model controls scroll independently while the voice list retains most of the available space. Selecting a provider that does not report gender (such as installed Samsung/Google engines) clears unsupported gender filters instead of hiding its voices.
 - Voice selection is saved by both engine and voice ID, so identical Google and Samsung voice IDs cannot select or check the wrong provider after reopening the app.
-- Use Android's **Share** or selected-text **Read aloud** action to send text into Speakaloud.
+- Use Android's **Share** or selected-text **Speakaloud** action to send text into Speakaloud.
 - Notes, reading positions and pronunciation rules are saved locally. Playback audio is temporary.
 
 ## Library and pronunciation
@@ -32,7 +34,9 @@ Open **Menu > Library** to reopen a document or saved note. Use its **X** to rem
 
 Open **Menu > Tools > Pronunciation rules**. Each custom rule has **Detected text** on the left and **Speak as** on the right, with an individual **Regex** checkbox on the detection side. For example, enter `PBUH` on the left and `Peace Be Upon Him` on the right. Leave Regex off for a literal whole-word/phrase match, or enable it for patterns such as `\bP\.?B\.?U\.?H\b\.?`, matching both `PBUH` and `P.B.U.H.`. Both modes ignore case. **Speak as** is always plain text, not a regex replacement expression; leave it empty to skip a match.
 
-**Also apply built-in rules** controls only the bundled abbreviation and citation-cleanup rules. **Your custom rules always remain active**, even when this switch is off. Custom rules run first, top to bottom, so a custom abbreviation expansion takes precedence over the same built-in abbreviation. Existing custom rules are retained as literal rules. Use the live test preview before saving; Cancel keeps your previous settings.
+**Also apply built-in rules** controls only the bundled abbreviation and citation-cleanup rules. **Your custom rules always remain active**, even when this switch is off. Custom rules run first, top to bottom, so a custom abbreviation expansion takes precedence over the same built-in abbreviation. Existing custom rules are retained as literal rules.
+
+Each rule's **Test** button opens an empty text box for typing or pasting any sample. It previews **only that rule**, including unsaved edits, without other custom or built-in rules. The result shows exactly what will be spoken, or that nothing remains to speak. **Play** reads that result in the selected voice at the selected speed; **Stop** ends the test. **Back** returns to the unchanged rule editor. Save commits the rules; Cancel keeps your previous settings.
 
 ## Voices
 

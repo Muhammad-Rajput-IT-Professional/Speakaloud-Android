@@ -17,6 +17,7 @@ internal class SpeechBuffer<T : AutoCloseable>(
     val hasCapacity: Boolean get() = synchronized(lock) { !finished && !cancelled && items.size < capacity }
     val weight: Long get() = synchronized(lock) { items.sumOf(measure) }
     val failed: Boolean get() = synchronized(lock) { failure != null }
+    val ended: Boolean get() = synchronized(lock) { finished && items.isEmpty() }
 
     fun put(item: T) {
         synchronized(lock) {
@@ -32,8 +33,11 @@ internal class SpeechBuffer<T : AutoCloseable>(
         }
     }
 
-    fun take(): T? = synchronized(lock) {
-        while (items.isEmpty() && !finished && !cancelled) lock.wait()
+    fun take(timeoutMillis: Long = 0): T? = synchronized(lock) {
+        while (items.isEmpty() && !finished && !cancelled) {
+            lock.wait(timeoutMillis)
+            if (timeoutMillis > 0 && items.isEmpty() && !finished && !cancelled) return@synchronized null
+        }
         if (cancelled) throw CancellationException()
         if (items.isNotEmpty()) items.removeFirst().also { lock.notifyAll() }
         else {

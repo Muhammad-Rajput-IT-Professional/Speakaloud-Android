@@ -140,6 +140,7 @@ class SpeechPlaybackTest {
         controller.speak(requests[0].text, voice, 1.76f)
         assertSame(requests[0].session, field("current").get(controller))
         assertEquals(listOf(requests[1]), field("upcoming").get(controller))
+        assertFalse(requests[1].session.paused)
         controller.stop()
         waitUntil { requests.none { it.directory.exists() } }
         assertTrue(requests.all { it.session.cancelled.get() })
@@ -154,6 +155,127 @@ class SpeechPlaybackTest {
         controller.speak("Invalid speed.", voice, Float.NaN)
         assertEquals(emptyList<SpeechRequest>(), field("upcoming").get(controller))
         assertTrue(requests.none { it.directory.exists() })
+    }
+
+    @Test fun wordJumpSeeksExistingAudioAndKeepsFollowingPagesForEveryProvider() {
+        listOf("edge", "android:test", "kokoro", "piper").forEachIndexed { index, engine ->
+            val selected = voice.copy(engine = engine)
+            val text = "First section with words then second section and last section."
+            val request = buffered(text, selected, "seek-$index")
+            val following = buffered("Following prepared page.", selected, "following-$index")
+            field("upcoming").set(controller, listOf(request, following))
+            controller.speak(text, selected, 1f)
+            waitUntil { request.session.startedPlayback }
+            val file = request.directory.listFiles()!!.single()
+            val target = text.indexOf("second")
+            controller.speak(text, selected, 1f, target)
+            waitUntil {
+                request.session.player?.currentPosition?.let { it >= 200 } == true
+            }
+            assertSame(request.session, field("current").get(controller))
+            assertEquals(listOf(following), upcoming())
+            assertTrue(file.exists())
+            assertEquals(1, request.directory.listFiles()!!.size)
+            controller.speak(text, selected, 1f, 0)
+            waitUntil { request.session.playerReady && request.session.player?.currentPosition == 0 }
+            assertSame(request.session, field("current").get(controller))
+            controller.stop()
+            waitUntil { !request.directory.exists() && !following.directory.exists() }
+        }
+    }
+
+    @Test fun jumpsAcrossBufferedClipsCanReplayEarlierClipWithoutRegeneration() {
+        val selected = voice.copy(engine = "piper")
+        val text = (1..18).joinToString(" ") { "Sentence $it has several words to read." }
+        val request = buffered(text, selected, "multi-seek")
+        assertTrue(request.chunks.size >= 3)
+        field("upcoming").set(controller, listOf(request))
+        controller.speak(text, selected, 1f)
+        waitUntil { request.session.startedPlayback }
+        val firstPlayer = request.session.player!!
+        controller.speak(text, selected, 1f, request.chunks[2].start)
+        waitUntil { request.session.playerReady && request.session.player !== firstPlayer }
+        val thirdPlayer = request.session.player!!
+        assertTrue(request.directory.listFiles()!!.size >= 3)
+        controller.speak(text, selected, 1f, 0)
+        waitUntil { request.session.playerReady && request.session.player !== thirdPlayer }
+        assertSame(request.session, field("current").get(controller))
+        assertEquals(request.chunks.size, request.directory.listFiles()!!.size)
+        controller.stop()
+        waitUntil { !request.directory.exists() }
+    }
+
+    @Test fun navigatingPageCanStopCurrentAudioWithoutDiscardingPreparedNextPage() {
+        val next = buffered("Ready next page.", voice, "navigation-next")
+        field("upcoming").set(controller, listOf(next))
+        controller.stop(preservePrepared = true)
+        assertEquals(listOf(next), upcoming())
+        assertFalse(next.session.cancelled.get())
+        controller.speak(next.text, voice, 1f, next.text.indexOf("next"))
+        waitUntil { next.session.startedPlayback }
+        assertSame(next.session, field("current").get(controller))
+    }
+
+    private fun buffered(text: String, selected: VoiceChoice, name: String): SpeechRequest {
+        val request = SpeechRequest(text, selected, 1f, File(directory, name).apply { mkdirs() })
+        request.chunks.forEachIndexed { index, chunk ->
+            val file = File(request.directory, "$index.mp3").apply { writeText("audio fixture") }
+            ShadowMediaPlayer.addMediaInfo(DataSource.toDataSource(file.absolutePath),
+                ShadowMediaPlayer.MediaInfo(60_000, 0))
+            val marks = WordTiming.words(chunk).mapIndexed { i, word ->
+                SpeechMark(i * 100L, word.start, word.end)
+            }
+            request.session.audio.put(PreparedSpeech(file, chunk, marks, 60_000))
+            request.generatedThrough = chunk.end
+        }
+        request.audioFinished()
+        return request
+    }
+
+    @Test fun replayCacheIsBoundedAndStoppingStillRemovesAllRetainedAudio() {
+        val request = SpeechRequest("Word ".repeat(30), voice, 1f, File(directory, "bounded").apply { mkdirs() })
+        val files = (0..25).map { index ->
+            val file = File(request.directory, "$index.mp3").apply { writeText("audio") }
+            request.remember(PreparedSpeech(file, SpeechChunk("Word ", index * 5), emptyList()))
+            file
+        }
+        assertTrue(files.take(2).none { it.exists() })
+        assertTrue(files.drop(2).all { it.exists() })
+        assertEquals(10, request.replayFloor)
+        assertNull(request.replayAt(0))
+        assertNotNull(request.replayAt(10))
+        request.generatedThrough = 140
+        assertTrue(request.seek(10))
+        val extra = File(request.directory, "26.mp3").apply { writeText("audio") }
+        request.remember(PreparedSpeech(extra, SpeechChunk("Word ", 130), emptyList()))
+        assertTrue("A pending backward seek must protect its clip from eviction", files[2].exists())
+        assertEquals(10, request.session.seekOffset.getAndSet(-1))
+        assertNotNull(request.replayAt(10))
+        val following = File(request.directory, "27.mp3").apply { writeText("audio") }
+        request.remember(PreparedSpeech(following, SpeechChunk("Word ", 135), emptyList()))
+        assertFalse(files[2].exists())
+        request.finished()
+        request.discardUnplayed()
+        assertFalse(request.directory.exists())
+    }
+
+    @Test fun uncachedFarJumpStartsAtTargetChunkWithoutDiscardingFollowingPage() {
+        val selected = voice.copy(engine = "piper")
+        val text = (1..30).joinToString(" ") { "Sentence $it has several words to read." }
+        val old = SpeechRequest(text, selected, 1f, File(directory, "uncached").apply { mkdirs() })
+        val following = buffered("Following prepared page.", selected, "uncached-following")
+        field("activeRequest").set(controller, old)
+        field("current").set(controller, old.session)
+        field("upcoming").set(controller, listOf(following))
+        val target = old.chunks[3].start
+        controller.speak(text, selected, 1f, target)
+        val replacement = field("activeRequest").get(controller) as SpeechRequest
+        assertNotSame(old, replacement)
+        assertEquals(3, replacement.nextChunk)
+        assertEquals(listOf(following), upcoming())
+        assertTrue(old.session.cancelled.get())
+        old.finished()
+        old.finished()
     }
 
     @Test fun failedPreloadIsReplacedInsteadOfReplayingItsCachedNetworkFailure() {
@@ -254,7 +376,7 @@ class SpeechPlaybackTest {
         return worker.submit {
             try {
                 method.invoke(controller, file, SpeechChunk("A sentence.", 0), emptyList<SpeechMark>(), session,
-                    TimeUnit.MILLISECONDS.toNanos(20))
+                    TimeUnit.MILLISECONDS.toNanos(20), 0)
             } catch (error: InvocationTargetException) {
                 throw error.targetException
             }

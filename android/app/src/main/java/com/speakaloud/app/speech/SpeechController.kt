@@ -206,7 +206,7 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
         }
     }
 
-    fun speak(text: String, voice: VoiceChoice, speed: Float) = onMain {
+    fun speak(text: String, voice: VoiceChoice, speed: Float, startOffset: Int = 0) = onMain {
         if (closed) return@onMain
         if (text.isBlank() || !speed.isFinite() || speed !in 0.25f..3f) {
             stopOnMain(null)
@@ -214,10 +214,18 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
                 else "Speech speed must be between 0.25 and 3.0")
             return@onMain
         }
+        val offset = startOffset.coerceIn(0, text.lastIndex)
+        val sameRequest = activeRequest?.matches(text, voice, speed) == true
+        if (com.speakaloud.app.BuildConfig.DEBUG && activeRequest != null)
+            Log.d("SpeakaloudTiming", "navigation: same=$sameRequest offset=$offset " +
+                "retained=${activeRequest?.replayFloor} prepared=${activeRequest?.generatedThrough}")
+        if (sameRequest && seek(offset)) return@onMain
         val index = upcoming.indexOfFirst { it.matches(text, voice, speed) }
-        val prepared = upcoming.getOrNull(index)
-        val unused = if (index >= 0) upcoming.take(index) else upcoming
-        upcoming = if (index >= 0) upcoming.drop(index + 1) else emptyList()
+        val candidate = upcoming.getOrNull(index)
+        val prepared = candidate?.takeIf { offset == 0 || offset < it.generatedThrough }
+        val unused = if (index >= 0) upcoming.take(index) + listOfNotNull(candidate.takeIf { prepared == null })
+            else if (sameRequest) emptyList() else upcoming
+        upcoming = if (index >= 0) upcoming.drop(index + 1) else if (sameRequest) upcoming else emptyList()
         unused.forEach(::discard)
         current?.let(::cancel)
         current = null
@@ -226,7 +234,10 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
         wakeGeneration()
         if (prepared == null) abandonFocus()
         val request = prepared ?: SpeechRequest(text, voice, speed, File(cache, UUID.randomUUID().toString()))
+        if (prepared == null) request.startAt(offset)
         val session = request.session
+        session.paused = false
+        upcoming.forEach { it.session.paused = false }
         current = session
         activeRequest = request
         updateGenerationOrder()
@@ -236,14 +247,25 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
         request.claimPlayback()
         playback.execute {
             try {
+                var cursor = offset
                 while (true) {
                     session.awaitResume()
-                    val prepared = session.audio.take() ?: break
-                    wakeGeneration()
-                    prepared.use {
-                        session.awaitResume()
-                        play(it.file, it.chunk, it.marks, session)
+                    session.seekOffset.getAndSet(-1).takeIf { it >= 0 }?.let { cursor = it }
+                    var clip = request.replayAt(cursor)
+                    if (clip == null) {
+                        clip = session.audio.take(80)
+                        wakeGeneration()
+                        if (clip == null) {
+                            if (session.audio.ended && session.finishPlayback()) break
+                            continue
+                        }
+                        request.remember(clip)
                     }
+                    if (clip.chunk.end <= cursor) continue
+                    if (session.seekOffset.get() >= 0) continue
+                    session.awaitResume()
+                    play(clip.file, clip.chunk, clip.marks, session, startOffset = cursor)
+                    cursor = clip.chunk.end
                 }
                 main.post {
                     if (isCurrent(session)) {
@@ -272,6 +294,19 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
             }
         }
         if (prepared == null) produce(request) else wakeGeneration()
+    }
+
+    fun seek(offset: Int): Boolean {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        val request = activeRequest ?: return false
+        val session = request.session
+        if (!request.seek(offset)) return false
+        session.interruptPlayback?.invoke()
+        session.paused = false
+        upcoming.forEach { it.session.paused = false }
+        listener.onStatus("Reading")
+        wakeGeneration()
+        return true
     }
 
     fun prepareNext(text: String, voice: VoiceChoice, speed: Float) =
@@ -429,6 +464,7 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
                 }
                 session.check()
                 if (duration == 0L) duration = audioDuration(file, chunk, speed)
+                request.generatedThrough = chunk.end
                 session.audio.put(PreparedSpeech(file, chunk, marks, duration))
                 queued = true
                 request.nextChunk++
@@ -508,7 +544,9 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
         }
     }
 
-    fun stop() = onMain { if (!closed) stopOnMain("Stopped") }
+    fun stop(preservePrepared: Boolean = false) = onMain {
+        if (!closed) stopOnMain("Stopped", preservePrepared)
+    }
 
     fun clearAudioCache() = onMain {
         if (closed) return@onMain
@@ -576,6 +614,7 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
     private fun play(
         file: File, chunk: SpeechChunk, marks: List<SpeechMark>, session: SpeechSession,
         preparationTimeoutNanos: Long = TimeUnit.SECONDS.toNanos(30),
+        startOffset: Int = chunk.start,
     ) {
         val complete = CountDownLatch(1)
         // Player readiness is cleared during release; preparation must stay latched for this clip.
@@ -583,11 +622,15 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
         val preparedDeadline = AtomicLong(0)
         val error = AtomicReference<String>()
         main.post {
-            if (!isCurrent(session)) { complete.countDown(); return@post }
+            if (!isCurrent(session) || session.seekOffset.get() >= 0) { complete.countDown(); return@post }
             try {
                 val player = MediaPlayer()
                 session.player = player
                 session.playerReady = false
+                session.interruptPlayback = {
+                    if (session.player === player) releasePlayer(session)
+                    complete.countDown()
+                }
                 player.setAudioAttributes(attributes)
                 player.setOnErrorListener { _, what, extra ->
                     error.set("Audio playback failed ($what/$extra)")
@@ -608,8 +651,7 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
                             if (!announced) {
                                 announced = true
                                 listener.onStatus("Reading")
-                                if (marks.isEmpty()) listener.onRange(chunk.start, chunk.end)
-                                else listener.onRange(marks.first().start, marks.first().end)
+                                if (marks.isEmpty()) listener.onRange(maxOf(startOffset, chunk.start), chunk.end)
                             }
                             val position = player.currentPosition.toLong()
                             session.remainingMillis = (player.duration - position).coerceAtLeast(0)
@@ -629,13 +671,26 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
                     }
                     else {
                         session.playerReady = true
-                        if (!session.paused) {
+                        fun start() {
+                            if (session.paused) return
                             try { startPlayer(session) } catch (e: Exception) {
                                 error.set(e.message ?: "Could not start playback")
                                 releasePlayer(session)
                                 complete.countDown()
                             }
                         }
+                        val position = seekPosition(chunk, marks, startOffset, player.duration)
+                        mark = marks.indexOfLast { it.millis <= position }.coerceAtLeast(0)
+                        if (position > 0) {
+                            session.playerSeeking = true
+                            player.setOnSeekCompleteListener {
+                                if (session.player === player && isCurrent(session)) {
+                                    session.playerSeeking = false
+                                    start()
+                                }
+                            }
+                            player.seekTo(position, MediaPlayer.SEEK_CLOSEST)
+                        } else start()
                         main.post(tick)
                     }
                 }
@@ -662,7 +717,7 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
     }
 
     private fun startPlayer(session: SpeechSession) {
-        if (!session.playerReady || session.player == null || !isCurrent(session)) return
+        if (!session.playerReady || session.playerSeeking || session.player == null || !isCurrent(session)) return
         if (!hasFocus) {
             focusRequested = true
             val granted = audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
@@ -673,7 +728,7 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
             hasFocus = true
         }
         session.player!!.start()
-        session.remainingMillis = session.player!!.duration.toLong()
+        session.remainingMillis = (session.player!!.duration - session.player!!.currentPosition).toLong()
         if (!session.startedPlayback && com.speakaloud.app.BuildConfig.DEBUG)
             Log.d("SpeakaloudTiming", "playback started")
         session.startedPlayback = true
@@ -686,6 +741,8 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
     private fun releasePlayer(session: SpeechSession) {
         session.remainingMillis = 0
         session.playerReady = false
+        session.playerSeeking = false
+        session.interruptPlayback = null
         session.player?.release()
         session.player = null
     }
@@ -697,8 +754,8 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
         focusPaused = false
     }
 
-    private fun stopOnMain(message: String?) {
-        discardUpcoming()
+    private fun stopOnMain(message: String?, preservePrepared: Boolean = false) {
+        if (!preservePrepared) discardUpcoming()
         current?.let(::cancel)
         current = null
         activeRequest = null
@@ -737,5 +794,12 @@ class SpeechController(context: Context, private val listener: Listener) : AutoC
     private companion object {
         val cacheInitialization = Any()
         var cacheInitialized = false
+
+        fun seekPosition(chunk: SpeechChunk, marks: List<SpeechMark>, offset: Int, duration: Int): Long {
+            if (offset <= chunk.start) return 0
+            val mark = marks.firstOrNull { it.end > offset } ?: marks.lastOrNull()
+            return (mark?.millis ?: ((offset - chunk.start).toLong() * duration / chunk.text.length))
+                .coerceIn(0, (duration - 1).coerceAtLeast(0).toLong())
+        }
     }
 }

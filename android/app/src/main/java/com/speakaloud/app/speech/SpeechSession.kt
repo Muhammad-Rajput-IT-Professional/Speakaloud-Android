@@ -7,6 +7,7 @@ import okhttp3.WebSocket
 import java.io.File
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 internal class SpeechSession {
     val audio = SpeechBuffer<PreparedSpeech>(32) { it.durationMillis }
@@ -17,9 +18,30 @@ internal class SpeechSession {
     @Volatile var tts: TextToSpeech? = null
     // Accessed only on the main thread.
     var player: MediaPlayer? = null
+    var interruptPlayback: (() -> Unit)? = null
+    var playerSeeking = false
+    val seekOffset = AtomicInteger(-1)
+    private val navigationLock = Any()
+    private var playbackEnded = false
     @Volatile var playerReady = false
     @Volatile var startedPlayback = false
     @Volatile var remainingMillis = 0L
+
+    fun requestSeek(offset: Int): Boolean = synchronized(navigationLock) {
+        if (playbackEnded || cancelled.get()) false
+        else {
+            seekOffset.set(offset)
+            true
+        }
+    }
+
+    fun finishPlayback(): Boolean = synchronized(navigationLock) {
+        if (seekOffset.get() >= 0) false
+        else {
+            playbackEnded = true
+            true
+        }
+    }
 
     fun check() {
         if (cancelled.get() || Thread.currentThread().isInterrupted) throw CancellationException()

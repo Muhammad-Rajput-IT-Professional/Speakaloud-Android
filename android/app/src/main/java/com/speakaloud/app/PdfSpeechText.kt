@@ -8,6 +8,9 @@ class PdfSpeechText private constructor(
     private val starts: IntArray,
     private val ends: IntArray,
 ) {
+    fun offsetAt(sourceOffset: Int): Int = ends.indexOfFirst { it > sourceOffset }
+        .let { if (it < 0) text.length else it }
+
     fun chunks(sourceStart: Int = 0, locale: Locale = Locale.getDefault()): List<ReadingText.Chunk> {
         val first = ends.indexOfFirst { it > sourceStart }
         if (first < 0) return emptyList()

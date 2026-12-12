@@ -4,6 +4,18 @@ import java.text.BreakIterator
 import java.util.Locale
 
 object ReadingText {
+    fun paragraphStarts(text: String): List<Int> =
+        Regex("(?m)^\\s*\\S").findAll(text).map { it.range.last }.toList()
+
+    fun nextSentenceStart(text: String, offset: Int, locale: Locale): Int? {
+        if (offset !in text.indices) return null
+        val sentences = BreakIterator.getSentenceInstance(locale).apply { setText(text) }
+        var next = sentences.following(offset)
+        if (next == BreakIterator.DONE) return null
+        while (next < text.length && text[next].isWhitespace()) next++
+        return next.takeIf { it < text.length }
+    }
+
     data class Chunk(val start: Int, val end: Int)
     data class Passage(val sourceIndex: Int, val start: Int, val source: String, val spoken: String) {
         val end: Int get() = start + spoken.length

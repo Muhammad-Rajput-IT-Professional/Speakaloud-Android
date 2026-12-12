@@ -32,6 +32,18 @@ class ReadingTextTest {
         assertTrue(ReadingText.chunks(" \n ").isEmpty())
     }
 
+    @Test fun notesParagraphsStartAtNonblankLinesNotAtEverySentence() {
+        val text = "First sentence. Still here.\n\n Second paragraph.\nThird paragraph."
+        assertEquals(listOf(0, text.indexOf("Second"), text.indexOf("Third")), ReadingText.paragraphStarts(text))
+    }
+
+    @Test fun sentenceSkipDoesNotStopAtAnArtificialSynthesisChunkBoundary() {
+        val text = "Long " + "sentence ".repeat(260) + "ends.\n Next sentence."
+        assertTrue(ReadingText.chunks(text, locale = java.util.Locale.US).size > 2)
+        assertEquals(text.indexOf("Next"), ReadingText.nextSentenceStart(text, 0, java.util.Locale.US))
+        assertNull(ReadingText.nextSentenceStart(text, text.indexOf("Next"), java.util.Locale.US))
+    }
+
     @Test fun continuousQueueKeepsParagraphsAndOriginalSentenceIndicesAfterCursorAndDeletedRules() {
         val text = "Before cursor. Remove.\n\nRead this paragraph. Next sentence!"
         val chunks = ReadingText.chunks(text, locale = java.util.Locale.ENGLISH)

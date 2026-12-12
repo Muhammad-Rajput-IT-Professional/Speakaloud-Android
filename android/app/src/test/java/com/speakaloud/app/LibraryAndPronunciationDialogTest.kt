@@ -37,6 +37,49 @@ class LibraryAndPronunciationDialogTest {
         if (view is ViewGroup) (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) }
         else emptyList()
 
+    private data class PreviewRequest(val text: String, val status: (String) -> Unit, val finished: () -> Unit)
+    private class PreviewActions : PronunciationDialog.Actions {
+        val requests = mutableListOf<PreviewRequest>()
+        var stops = 0
+        override fun preview(text: String, status: (String) -> Unit, finished: () -> Unit) {
+            requests += PreviewRequest(text, status, finished)
+        }
+        override fun stopPreview() { stops++ }
+    }
+
+    private fun AlertDialog.views() = descendants(window!!.decorView)
+    private fun AlertDialog.input(description: String) =
+        views().filterIsInstance<EditText>().single { it.contentDescription == description }
+    private fun AlertDialog.output(description: String) =
+        views().filterIsInstance<TextView>().single { it.contentDescription == description }
+    private fun AlertDialog.click(text: String) =
+        views().filterIsInstance<Button>().single { it.text == text }.performClick()
+    private fun AlertDialog.testRow(index: Int = 0): AlertDialog {
+        views().filterIsInstance<Button>().filter { it.text == "Test" }[index].performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        return ShadowAlertDialog.getLatestAlertDialog()
+    }
+    private fun withPronunciation(
+        configure: (SpeechRules) -> Unit = {},
+        onSaved: () -> Unit = {},
+        test: (SpeechRules, PreviewActions, AlertDialog) -> Unit,
+    ) {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val rules = SpeechRules(context)
+        val actions = PreviewActions()
+        configure(rules)
+        PronunciationDialog.show(controller.get(), rules, actions, onSaved)
+        shadowOf(Looper.getMainLooper()).idle()
+        val editor = ShadowAlertDialog.getLatestAlertDialog()
+        try {
+            test(rules, actions, editor)
+        } finally {
+            editor.dismiss()
+            shadowOf(Looper.getMainLooper()).idle()
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test fun libraryRemovalRequiresConfirmationRefreshesAndBulkClearKeepsOtherFiles() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         try {
@@ -93,52 +136,206 @@ class LibraryAndPronunciationDialogTest {
         }
     }
 
-    @Test fun pronunciationRowsValidatePreviewAndSaveRegexIndependentlyOfBuiltIns() {
-        val controller = Robolectric.buildActivity(Activity::class.java).setup()
-        try {
-            val rules = SpeechRules(context)
-            var saved = 0
-            PronunciationDialog.show(controller.get(), rules, "PBUH P.B.U.H. AMA") { saved++ }
-            shadowOf(Looper.getMainLooper()).idle()
-            var dialog = ShadowAlertDialog.getLatestAlertDialog()
-            var views = descendants(dialog.window!!.decorView)
-            val detected = views.filterIsInstance<EditText>().single { it.contentDescription == "Detected text" }
-            val spoken = views.filterIsInstance<EditText>().single { it.contentDescription == "Speak as" }
-            val defaults = views.filterIsInstance<CheckBox>().single { it.text.startsWith("Also apply") }
-            val regex = views.filterIsInstance<CheckBox>().single { it.text == "Regex" }
-            detected.setText("PBUH")
-            spoken.setText("Peace Be Upon Him")
+    @Test fun pronunciationRowsValidateSelectedRuleAndSaveAllRows() {
+        var saved = 0
+        withPronunciation(onSaved = { saved++ }) { rules, _, editor ->
+            val detected = editor.input("Detected text")
+            val spoken = editor.input("Speak as")
+            val defaults = editor.views().filterIsInstance<CheckBox>().single { it.text.startsWith("Also apply") }
+            val regex = editor.views().filterIsInstance<CheckBox>().single { it.text == "Regex" }
+            editor.click("Test")
+            assertNotNull(detected.error)
+            assertSame(editor, ShadowAlertDialog.getLatestAlertDialog())
             defaults.performClick()
-            val preview = views.filterIsInstance<TextView>().single { it.contentDescription == "Pronunciation preview" }
-            assertEquals("Peace Be Upon Him P.B.U.H. AMA", preview.text.toString())
+            spoken.setText("Peace Be Upon Him")
             regex.performClick()
             detected.setText("[")
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-            shadowOf(Looper.getMainLooper()).idle()
-            assertTrue(dialog.isShowing)
+            editor.click("Test")
+            assertSame(editor, ShadowAlertDialog.getLatestAlertDialog())
             assertNotNull(detected.error)
+            editor.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
             assertEquals(0, saved)
             assertTrue(rules.customRules.isEmpty())
             detected.setText("\\bP\\.?B\\.?U\\.?H\\b\\.?")
-            assertEquals("Peace Be Upon Him Peace Be Upon Him AMA", preview.text.toString())
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-            assertFalse(dialog.isShowing)
+            editor.click("Add rule")
+            val other = editor.views().filterIsInstance<EditText>().filter { it.contentDescription == "Detected text" }[1]
+            other.setText("[")
+            editor.views().filterIsInstance<CheckBox>().filter { it.text == "Regex" }[1].performClick()
+            val tester = editor.testRow()
+            tester.input("Pronunciation test text").setText("PBUH P.B.U.H. AMA")
+            assertEquals("Peace Be Upon Him Peace Be Upon Him AMA",
+                tester.output("Pronunciation preview").text.toString())
+            tester.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+            editor.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            assertTrue(editor.isShowing)
+            assertNotNull(other.error)
+            assertEquals(0, saved)
+            editor.views().filterIsInstance<Button>()
+                .filter { it.contentDescription == "Remove pronunciation rule" }[1].performClick()
+            editor.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            assertFalse(editor.isShowing)
             assertEquals(1, saved)
             assertFalse(rules.defaultsEnabled)
             assertTrue(rules.customRules.single().regex)
-            PronunciationDialog.show(controller.get(), rules, "PBUH") { saved++ }
+        }
+    }
+
+    @Test fun testerUsesOnlySelectedUnsavedDraftAndBackPreservesAllDrafts() {
+        val stored = listOf(PronunciationRule("old", "saved"), PronunciationRule("AMA", "other"))
+        withPronunciation(configure = { it.save(stored, true) }) { rules, actions, editor ->
+            assertFalse(editor.views().any { it.contentDescription == "Pronunciation test text" })
+            val detected = editor.views().filterIsInstance<EditText>().filter { it.contentDescription == "Detected text" }
+            val spoken = editor.views().filterIsInstance<EditText>().filter { it.contentDescription == "Speak as" }
+            detected[0].setText("PBUH")
+            spoken[0].setText("AMA")
+            spoken[1].setText("unsaved other")
+            val tester = editor.testRow()
+            assertEquals("", tester.input("Pronunciation test text").text.toString())
+            tester.input("Pronunciation test text").setText("PBUH AMA P.B.U.H.")
+            assertEquals("AMA AMA P.B.U.H.", tester.output("Pronunciation preview").text.toString())
+            tester.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            assertEquals("AMA AMA P.B.U.H.", actions.requests.single().text)
+            tester.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
             shadowOf(Looper.getMainLooper()).idle()
-            dialog = ShadowAlertDialog.getLatestAlertDialog()
-            views = descendants(dialog.window!!.decorView)
-            views.filterIsInstance<Button>().single { it.text == "Add rule" }.performClick()
-            views = descendants(dialog.window!!.decorView)
-            assertEquals(2, views.filterIsInstance<EditText>().count { it.contentDescription == "Detected text" })
-            views.filterIsInstance<Button>().first { it.contentDescription == "Remove pronunciation rule" }.performClick()
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
-            assertEquals(1, saved)
-            assertEquals(1, rules.customRules.size)
-        } finally {
-            controller.pause().stop().destroy()
+            assertFalse(tester.isShowing)
+            assertTrue(editor.isShowing)
+            assertEquals("PBUH", detected[0].text.toString())
+            assertEquals("AMA", spoken[0].text.toString())
+            assertEquals("unsaved other", spoken[1].text.toString())
+            assertEquals(stored, rules.customRules)
+            assertTrue(rules.defaultsEnabled)
+            val second = editor.testRow(1)
+            assertEquals("", second.input("Pronunciation test text").text.toString())
+            second.input("Pronunciation test text").setText("PBUH AMA")
+            assertEquals("PBUH unsaved other", second.output("Pronunciation preview").text.toString())
+            second.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+            editor.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+            assertEquals(stored, rules.customRules)
+        }
+    }
+
+    @Test fun emptyAndSkippedResultsCannotPlayAndAreClearlyDistinguished() {
+        withPronunciation { _, actions, editor ->
+            editor.input("Detected text").setText("skip")
+            val tester = editor.testRow()
+            val input = tester.input("Pronunciation test text")
+            val play = tester.getButton(AlertDialog.BUTTON_POSITIVE)
+            val status = tester.output("Pronunciation test status")
+            assertEquals("", tester.output("Pronunciation preview").text.toString())
+            assertFalse(play.isEnabled)
+            assertTrue(status.text.contains("Enter text"))
+            input.setText(" \n ")
+            assertFalse(play.isEnabled)
+            input.setText("skip SKIP")
+            assertEquals("", tester.output("Pronunciation preview").text.toString())
+            assertTrue(status.text.contains("Silent / skipped"))
+            assertFalse(play.isEnabled)
+            play.performClick()
+            assertTrue(actions.requests.isEmpty())
+            input.setText("keep skip")
+            assertEquals("keep", tester.output("Pronunciation preview").text.toString())
+            assertTrue(play.isEnabled)
+            play.performClick()
+            assertEquals("keep", actions.requests.single().text)
+        }
+    }
+
+    @Test fun testerDoesNotTruncateInputOrTransformedOutput() {
+        withPronunciation { _, actions, editor ->
+            editor.input("Detected text").setText("tail")
+            editor.input("Speak as").setText("replacement ".repeat(100).trim())
+            val tester = editor.testRow()
+            val text = "word ".repeat(150) + "tail"
+            val expected = "word ".repeat(150) + "replacement ".repeat(100).trim()
+            tester.input("Pronunciation test text").setText(text)
+            assertEquals(text, tester.input("Pronunciation test text").text.toString())
+            assertEquals(expected, tester.output("Pronunciation preview").text.toString())
+            tester.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            assertEquals(expected, actions.requests.single().text)
+        }
+    }
+
+    @Test fun playbackEditsStopAndCompletionIgnoreStaleCallbacks() {
+        withPronunciation { _, actions, editor ->
+            editor.input("Detected text").setText("word")
+            editor.input("Speak as").setText("spoken")
+            val tester = editor.testRow()
+            val input = tester.input("Pronunciation test text")
+            val play = tester.getButton(AlertDialog.BUTTON_POSITIVE)
+            val status = tester.output("Pronunciation test status")
+            input.setText("word")
+            play.performClick()
+            val first = actions.requests.last()
+            assertEquals("Stop", play.text.toString())
+            Thread { first.status("Speaking") }.apply { start(); join() }
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("Speaking", status.text.toString())
+            val beforeEdit = actions.stops
+            input.setText("")
+            assertTrue(actions.stops > beforeEdit)
+            assertEquals("Play", play.text.toString())
+            assertFalse(play.isEnabled)
+            input.setText("another word")
+            play.performClick()
+            val second = actions.requests.last()
+            first.status("Stale")
+            first.finished()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("Stop", play.text.toString())
+            assertNotEquals("Stale", status.text.toString())
+            val beforeStop = actions.stops
+            play.performClick()
+            assertTrue(actions.stops > beforeStop)
+            assertEquals("Play", play.text.toString())
+            play.performClick()
+            val third = actions.requests.last()
+            second.finished()
+            second.status("Also stale")
+            assertEquals("Stop", play.text.toString())
+            Thread { third.finished(); third.status("Late after finish") }.apply { start(); join() }
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("Play", play.text.toString())
+            assertTrue(play.isEnabled)
+            assertEquals("Ready to play.", status.text.toString())
+        }
+    }
+
+    @Test fun backCancelAndParentDismissStopAudioAndInvalidateQueuedCallbacks() {
+        withPronunciation { _, actions, editor ->
+            editor.input("Detected text").setText("word")
+            editor.input("Speak as").setText("spoken")
+            val first = editor.testRow()
+            first.input("Pronunciation test text").setText("word")
+            first.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            val request = actions.requests.last()
+            val oldStatus = first.output("Pronunciation test status")
+            val statusBeforeDismiss = oldStatus.text.toString()
+            Thread { request.status("Queued"); request.finished() }.apply { start(); join() }
+            val beforeBack = actions.stops
+            first.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(actions.stops > beforeBack)
+            assertEquals(statusBeforeDismiss, oldStatus.text.toString())
+            val second = editor.testRow()
+            second.input("Pronunciation test text").setText("word")
+            second.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            request.finished()
+            request.status("Old dialog")
+            assertEquals("Stop", second.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
+            assertEquals("Preparing audio…", second.output("Pronunciation test status").text.toString())
+            val beforeCancel = actions.stops
+            second.cancel()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(actions.stops > beforeCancel)
+            assertTrue(editor.isShowing)
+            val third = editor.testRow()
+            third.input("Pronunciation test text").setText("word")
+            third.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            val beforeDismiss = actions.stops
+            editor.dismiss()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(third.isShowing)
+            assertTrue(actions.stops > beforeDismiss)
         }
     }
 }

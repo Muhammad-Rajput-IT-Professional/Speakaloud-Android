@@ -37,6 +37,38 @@ data class PdfPageText(
 
     fun wordsIn(start: Int, end: Int) = words.filter { it.start < end && it.end > start }
 
+    fun paragraphStarts(): List<Int> {
+        data class Line(val start: Int, val end: Int, val bounds: RectF)
+        var offset = 0
+        val lines = text.split('\n').mapNotNull { value ->
+            val start = offset
+            offset += value.length + 1
+            val visible = wordsIn(start, start + value.length).filter { word ->
+                text.substring(word.start, word.end).any { it.isLetterOrDigit() } &&
+                    englishExcludedRanges.none { word.start in it }
+            }
+            if (visible.isEmpty()) null else Line(visible.first().start, visible.last().end, RectF().apply {
+                visible.forEach { union(it.bounds) }
+            })
+        }
+        if (lines.isEmpty()) return emptyList()
+        val steps = lines.zipWithNext().map { (a, b) -> b.bounds.centerY() - a.bounds.centerY() }
+            .filter { it > 0 }.sorted()
+        val typicalStep = steps.getOrNull((steps.size - 1).coerceAtLeast(0) / 2) ?: Float.MAX_VALUE
+        val heights = lines.map { it.bounds.height() }.sorted()
+        val height = heights[heights.size / 2]
+        val margin = lines.minOf { it.bounds.left }
+        return listOf(lines.first().start) + lines.zipWithNext().mapNotNull { (previous, current) ->
+            val blankLine = Regex("\\r?\\n\\s*\\r?\\n")
+                .containsMatchIn(text.substring(previous.end, current.start))
+            val spaced = current.bounds.centerY() - previous.bounds.centerY() > typicalStep * 1.45f
+            val indented = current.bounds.left > margin + height * 0.8f &&
+                current.bounds.left > previous.bounds.left + height * 0.6f &&
+                text.substring(previous.start, previous.end).trimEnd().lastOrNull()?.let { it in ".!?:" } == true
+            current.start.takeIf { blankLine || spaced || indented }
+        }
+    }
+
     companion object {
         val EMPTY = PdfPageText("", 1f, 1f, emptyList())
     }

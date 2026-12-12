@@ -2,7 +2,6 @@ package com.speakaloud.app
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.graphics.Color
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -17,7 +16,12 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 object PronunciationDialog {
-    fun show(activity: Activity, rules: SpeechRules, sampleText: String, onSaved: () -> Unit) {
+    interface Actions {
+        fun preview(text: String, status: (String) -> Unit, finished: () -> Unit)
+        fun stopPreview()
+    }
+
+    fun show(activity: Activity, rules: SpeechRules, actions: Actions, onSaved: () -> Unit) {
         fun dp(value: Int) = (value * activity.resources.displayMetrics.density).toInt()
         fun column() = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         fun label(value: String) = TextView(activity).apply { text = value; textSize = 14f }
@@ -33,42 +37,132 @@ object PronunciationDialog {
             text = "Also apply built-in rules (optional)"
             isChecked = rules.defaultsEnabled
         }
-        val sample = EditText(activity).apply {
-            hint = "Try PBUH, P.B.U.H., or your own text"
-            contentDescription = "Pronunciation test text"
-            setText(sampleText.take(500))
-            minLines = 2
+        var tester: AlertDialog? = null
+        fun readRule(row: Row): PronunciationRule? {
+            row.detected.error = null
+            val detected = row.detected.text.toString().let { if (row.regex.isChecked) it else it.trim() }
+            val rule = PronunciationRule(detected, row.spoken.text.toString().trim(), row.regex.isChecked)
+            return try {
+                SpeechRules.validate(rule)
+                rule
+            } catch (error: IllegalArgumentException) {
+                row.detected.error = error.message
+                null
+            }
         }
-        val preview = label("").apply { contentDescription = "Pronunciation preview" }
-        fun readRules(showErrors: Boolean): List<PronunciationRule>? {
+        fun readRules(): List<PronunciationRule>? {
             var valid = true
             val result = mutableListOf<PronunciationRule>()
             rows.forEach { row ->
                 row.detected.error = null
-                val detected = row.detected.text.toString().let { if (row.regex.isChecked) it else it.trim() }
-                val spoken = row.spoken.text.toString().trim()
-                if (detected.isBlank() && spoken.isEmpty()) return@forEach
-                val rule = PronunciationRule(detected, spoken, row.regex.isChecked)
-                try {
-                    SpeechRules.validate(rule)
-                    result += rule
-                } catch (error: IllegalArgumentException) {
-                    valid = false
-                    if (showErrors) row.detected.error = error.message
-                }
+                if (row.detected.text.isBlank() && row.spoken.text.isBlank()) return@forEach
+                val rule = readRule(row)
+                if (rule == null) valid = false else result += rule
             }
             return result.takeIf { valid }
         }
-        fun updatePreview() {
-            val custom = readRules(true)
-            preview.setTextColor(if (custom == null) Color.rgb(255, 138, 128) else Color.LTGRAY)
-            preview.text = if (custom == null) "Fix the marked Detected text fields to preview or save."
-                else rules.apply(sample.text.toString().take(500), custom, defaults.isChecked)
-        }
-        val watcher = object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { updatePreview() }
-            override fun afterTextChanged(s: Editable?) = Unit
+        fun testRule(row: Row) {
+            val rule = readRule(row) ?: return
+            tester?.dismiss()
+            val sample = EditText(activity).apply {
+                hint = "Type or paste text to test this rule"
+                contentDescription = "Pronunciation test text"
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                minLines = 2
+            }
+            val preview = label("").apply { contentDescription = "Pronunciation preview" }
+            val status = label("Enter text to test this rule.").apply {
+                contentDescription = "Pronunciation test status"
+            }
+            val dialog = AlertDialog.Builder(activity).setTitle("Test pronunciation rule")
+                .setView(ScrollView(activity).apply {
+                    addView(column().apply {
+                        setPadding(dp(16), dp(8), dp(16), dp(8))
+                        addView(label("Only this draft rule is applied. Built-ins and other rules are OFF."))
+                        addView(sample)
+                        addView(label("Will be spoken as"))
+                        addView(preview)
+                        addView(status)
+                    })
+                })
+                .setPositiveButton("Play", null)
+                .setNegativeButton("Back", null)
+                .create()
+            var active = true
+            var playing = false
+            var generation = 0L
+            fun updateButton() {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
+                    text = if (playing) "Stop" else "Play"
+                    isEnabled = active && dialog.isShowing && preview.text.isNotBlank()
+                }
+            }
+            fun stop() {
+                generation++
+                playing = false
+                actions.stopPreview()
+                updateButton()
+            }
+            fun resultStatus() = when {
+                sample.text.isBlank() -> "Enter text to test this rule."
+                preview.text.isBlank() -> "Silent / skipped: nothing will be spoken."
+                else -> "Ready to play."
+            }
+            sample.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {
+                    stop()
+                }
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    preview.text = if (s.isNullOrBlank()) "" else rules.apply(s.toString(), listOf(rule), false)
+                    status.text = resultStatus()
+                    updateButton()
+                }
+                override fun afterTextChanged(s: Editable?) = Unit
+            })
+            fun closeTester() {
+                if (!active) return
+                active = false
+                stop()
+                if (tester === dialog) tester = null
+            }
+            dialog.setOnDismissListener { closeTester() }
+            dialog.setOnShowListener {
+                updateButton()
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                    closeTester()
+                    dialog.dismiss()
+                }
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    if (playing) {
+                        stop()
+                        status.text = resultStatus()
+                    } else if (active && preview.text.isNotBlank()) {
+                        val request = ++generation
+                        playing = true
+                        status.text = "Preparing audio…"
+                        updateButton()
+                        actions.preview(preview.text.toString(), { message ->
+                            activity.runOnUiThread {
+                                if (active && dialog.isShowing && playing && generation == request) {
+                                    status.text = message
+                                }
+                            }
+                        }, {
+                            activity.runOnUiThread {
+                                if (active && dialog.isShowing && playing && generation == request) {
+                                    generation++
+                                    playing = false
+                                    status.text = resultStatus()
+                                    updateButton()
+                                }
+                            }
+                        })
+                    }
+                }
+            }
+            tester = dialog
+            dialog.show()
+            dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
         fun addRule(rule: PronunciationRule = PronunciationRule("", "")) {
             val detected = EditText(activity).apply {
@@ -111,7 +205,6 @@ object PronunciationDialog {
                 addView(button("X") {
                     rows.remove(row)
                     entries.removeView(view)
-                    updatePreview()
                 }.apply {
                     contentDescription = "Remove pronunciation rule"
                     minWidth = 0
@@ -119,12 +212,9 @@ object PronunciationDialog {
                     setPadding(0, 0, 0, 0)
                 }, LinearLayout.LayoutParams(dp(48), dp(48)))
             })
+            view.addView(button("Test") { testRule(row) })
             rows += row
             entries.addView(view)
-            detected.addTextChangedListener(watcher)
-            spoken.addTextChangedListener(watcher)
-            regex.setOnCheckedChangeListener { _, _ -> updatePreview() }
-            updatePreview()
         }
         val layout = column().apply {
             setPadding(dp(16), dp(8), dp(16), dp(8))
@@ -134,26 +224,21 @@ object PronunciationDialog {
             addView(label("Regex OFF: full words/phrases, ignoring case. Regex ON: pattern matching, ignoring case. Speak as is plain text in both modes."))
             addView(entries)
             addView(button("Add rule") { addRule() })
-            addView(label("Test text"))
-            addView(sample)
-            addView(label("Will be spoken as"))
-            addView(preview)
         }
-        sample.addTextChangedListener(watcher)
-        defaults.setOnCheckedChangeListener { _, _ -> updatePreview() }
         rules.customRules.ifEmpty { listOf(PronunciationRule("", "")) }.forEach { addRule(it) }
         val dialog = AlertDialog.Builder(activity).setTitle("Pronunciation rules")
             .setView(ScrollView(activity).apply { addView(layout) })
             .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                readRules(true)?.let { custom ->
+                readRules()?.let { custom ->
                     rules.save(custom, defaults.isChecked)
                     onSaved()
                     dialog.dismiss()
                 }
             }
         }
+        dialog.setOnDismissListener { tester?.dismiss() }
         dialog.show()
         dialog.window?.apply {
             setLayout(minOf(activity.resources.displayMetrics.widthPixels - dp(32), dp(1100)),

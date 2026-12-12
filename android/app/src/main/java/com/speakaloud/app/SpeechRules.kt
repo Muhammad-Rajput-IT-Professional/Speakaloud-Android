@@ -7,6 +7,15 @@ import org.json.JSONObject
 data class PronunciationRule(val detected: String, val spoken: String, val regex: Boolean = false)
 
 class SpeechRules(context: Context) {
+    data class SpokenText(val text: String, val starts: IntArray, val ends: IntArray) {
+        fun offsetAt(sourceOffset: Int): Int = if (sourceOffset <= 0) 0 else
+            ends.indexOfFirst { it > sourceOffset }.let { if (it < 0) text.length else it }
+
+        fun sourceRange(start: Int, end: Int): IntRange? =
+            if (start in starts.indices && end in start + 1..ends.size) starts[start] until ends[end - 1]
+            else null
+    }
+
     private val defaults = JSONArray(context.assets.open("default_rules.json").bufferedReader().use { it.readText() })
     private val preferences = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
 
@@ -41,9 +50,40 @@ class SpeechRules(context: Context) {
 
     fun apply(
         text: String, custom: List<PronunciationRule> = customRules, useDefaults: Boolean = defaultsEnabled,
-    ): String {
+    ): String = transform(text, custom, useDefaults).text
+
+    fun transform(
+        text: String, custom: List<PronunciationRule> = customRules, useDefaults: Boolean = defaultsEnabled,
+    ): SpokenText {
         var result = text
-        custom.forEach { rule -> result = pattern(rule).replace(result) { rule.spoken } }
+        var starts = text.indices.toList()
+        var ends = text.indices.map { it + 1 }
+        fun replace(pattern: Regex, replacement: String) {
+            if (!pattern.containsMatchIn(result)) return
+            val output = StringBuilder()
+            val nextStarts = mutableListOf<Int>()
+            val nextEnds = mutableListOf<Int>()
+            var cursor = 0
+            fun copy(end: Int) {
+                output.append(result, cursor, end)
+                nextStarts.addAll(starts.subList(cursor, end))
+                nextEnds.addAll(ends.subList(cursor, end))
+                cursor = end
+            }
+            pattern.findAll(result).forEach { match ->
+                copy(match.range.first)
+                val start = starts.getOrElse(cursor) { text.length }
+                val end = if (match.value.isEmpty()) start else ends[match.range.last]
+                output.append(replacement)
+                repeat(replacement.length) { nextStarts += start; nextEnds += end }
+                cursor = match.range.first + match.value.length
+            }
+            copy(result.length)
+            result = output.toString()
+            starts = nextStarts
+            ends = nextEnds
+        }
+        custom.forEach { rule -> replace(pattern(rule), rule.spoken) }
         if (useDefaults) {
             for (i in 0 until defaults.length()) {
                 val rule = defaults.getJSONObject(i)
@@ -54,10 +94,14 @@ class SpeechRules(context: Context) {
                     if (rule.optBoolean("match_whole_word")) pattern = "\\b$pattern\\b"
                 }
                 val options = if (rule.optBoolean("case_sensitive")) emptySet() else setOf(RegexOption.IGNORE_CASE)
-                result = Regex(pattern, options).replace(result) { rule.optString("replacement") }
+                replace(Regex(pattern, options), rule.optString("replacement"))
             }
         }
-        return result.replace(Regex("\\s+"), " ").trim()
+        replace(Regex("\\s+"), " ")
+        val first = result.indexOfFirst { !it.isWhitespace() }.takeIf { it >= 0 } ?: result.length
+        val last = result.indexOfLast { !it.isWhitespace() }.let { maxOf(first, it + 1) }
+        return SpokenText(result.substring(first, last), starts.subList(first, last).toIntArray(),
+            ends.subList(first, last).toIntArray())
     }
 
     companion object {

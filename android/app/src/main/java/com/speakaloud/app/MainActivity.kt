@@ -49,7 +49,7 @@ class MainActivity : Activity(), SpeechController.Listener {
     private lateinit var status: TextView
     private lateinit var heading: TextView
     private lateinit var voicesButton: Button
-    private lateinit var pauseButton: Button
+    private lateinit var pauseButton: ImageButton
     private lateinit var pageLabel: TextView
     private lateinit var pdfImage: PdfPageView
     private lateinit var pdfControls: LinearLayout
@@ -71,12 +71,14 @@ class MainActivity : Activity(), SpeechController.Listener {
     private var paused = false
     private var readChunks = emptyList<ReadingText.Chunk>()
     private var chunkIndex = 0
+    private var readingCursor = 0
     private var spokenChunk = ""
     private var sourceChunk = ""
     private var readingQueue = ReadingText.Queue("", emptyList())
     private var activePassage: ReadingText.Passage? = null
     private var pdfSpeech = PdfSpeechText.EMPTY
     private var currentPdfSpeech: PdfSpeechText? = null
+    private var currentPronunciation: SpeechRules.SpokenText? = null
     private data class PageImage(val text: PdfPageText, val bitmap: Bitmap)
     private data class NextPage(
         val document: PdfDocument, val number: Int, val image: CompletableFuture<PageImage>,
@@ -199,7 +201,7 @@ class MainActivity : Activity(), SpeechController.Listener {
             onResolutionChanged = { width -> renderZoom(width) }
             onVisiblePageChanged = { target ->
                 pdf?.let { opened ->
-                    stopReading()
+                    stopReading(preserveAhead = true)
                     activateDisplayedPage(opened, target, pageText, false, restoreCursor = false)
                     prepareVisiblePages()
                 }
@@ -260,21 +262,31 @@ class MainActivity : Activity(), SpeechController.Listener {
             }
         }
         root.addView(status)
-        pauseButton = button("Pause") {
+        fun icon(image: Int, description: String, action: () -> Unit) = ImageButton(this).apply {
+            setImageResource(image)
+            setColorFilter(Color.WHITE)
+            contentDescription = description
+            tooltipText = description
+            background = rounded(surface)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setOnClickListener { action() }
+        }
+        pauseButton = icon(android.R.drawable.ic_media_play, "Read", {
             if (playing) {
                 paused = !paused
                 if (paused) speech.pause() else speech.resume()
-                pauseButton.text = if (paused) "Resume" else "Pause"
-            }
-        }
+                refreshPlaybackButton()
+            } else readFromCursor()
+        })
         val playback = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(row(
-                button("Read") { readFromCursor() },
-                pauseButton,
-                button("Stop") { stopReading() },
-                button("Skip") { skip() },
-            ), LinearLayout.LayoutParams(0, -1, 1f))
+            addView(pauseButton, LinearLayout.LayoutParams(dp(48), -1))
+            addView(icon(R.drawable.ic_stop, "Stop") { stopReading() }, LinearLayout.LayoutParams(dp(48), -1))
+            addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
+            addView(icon(android.R.drawable.ic_media_ff, "Skip sentence") { skip(false) },
+                LinearLayout.LayoutParams(dp(48), -1))
+            addView(icon(android.R.drawable.ic_media_next, "Skip paragraph") { skip(true) },
+                LinearLayout.LayoutParams(dp(48), -1))
             addView(pdfControls, LinearLayout.LayoutParams(dp(176), -1))
         }
         root.addView(playback, LinearLayout.LayoutParams(-1, dp(48)))
@@ -483,20 +495,28 @@ class MainActivity : Activity(), SpeechController.Listener {
 
     private fun readingText(): String = if (pdfFile != null) pdfImage.pageText.text else editor.text.toString()
 
+    private fun refreshPlaybackButton() {
+        if (!::pauseButton.isInitialized) return
+        val running = playing && !paused
+        pauseButton.setImageResource(if (running) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
+        pauseButton.contentDescription = if (running) "Pause" else if (playing) "Resume" else "Read"
+        pauseButton.tooltipText = pauseButton.contentDescription
+    }
+
     private fun readFromCursor(pdfStart: Int? = null) {
         if (pdfBusy) return
         val voice = selectedVoice ?: run { onStatus("Please choose an available voice first."); return }
-        stopReading()
         val text = readingText()
         val start = (if (pdfFile != null) pdfStart ?: pdfCursor else editor.selectionStart).coerceIn(0, text.length)
         val end = if (pdfFile != null) start else editor.selectionEnd.coerceIn(start, text.length)
         readChunks = if (pdfFile != null) {
             pdfSpeech = PdfSpeechText.prepare(pdfImage.pageText, voice.languageTag)
-            pdfSpeech.chunks(start, speechLocale(voice))
+            pdfSpeech.chunks(0, speechLocale(voice))
         } else if (end > start) {
             ReadingText.chunks(text.substring(start, end)).map { ReadingText.Chunk(start + it.start, start + it.end) }
-        } else ReadingText.chunks(text, start)
-        if (readChunks.isEmpty()) {
+        } else ReadingText.chunks(text, locale = speechLocale(voice))
+        if (readChunks.none { it.end > start }) {
+            speech.stop(preservePrepared = true)
             if (pdfFile != null && page + 1 < (pdf?.pageCount ?: 0)) {
                 playing = true
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -508,27 +528,42 @@ class MainActivity : Activity(), SpeechController.Listener {
         chunkIndex = 0
         playing = true
         paused = false
-        pauseButton.text = "Pause"
+        refreshPlaybackButton()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        speakChunk(voice)
+        speakChunk(voice, start)
     }
 
-    private fun speakChunk(voice: VoiceChoice) {
+    private fun speakChunk(voice: VoiceChoice, sourceStart: Int = readChunks.getOrNull(chunkIndex)?.start ?: Int.MAX_VALUE) {
         val raw = readingText()
-        readingQueue = ReadingText.queue(readChunks, chunkIndex, { chunk ->
+        readingQueue = ReadingText.queue(readChunks, 0, { chunk ->
             if (pdfFile != null) pdfSpeech.withinSource(chunk.start, chunk.end).text
             else raw.substring(chunk.start, chunk.end)
         }, rules::apply)
         activePassage = null
-        val first = readingQueue.passages.firstOrNull()
+        val offset = spokenOffset(sourceStart)
+        val first = offset?.let { readingQueue.passageAt(it) }
         if (first == null) {
             finishPage()
             return
         }
         activatePassage(first)
-        speech.speak(readingQueue.text, voice, speed)
+        readingCursor = sourceStart
+        if (pdfFile != null) pdfCursor = sourceStart
+        speech.speak(readingQueue.text, voice, speed, offset)
         if (paused) speech.pause()
         prepareFollowingPage(voice)
+    }
+
+    private fun spokenOffset(sourceOffset: Int): Int? {
+        readingQueue.passages.forEach { passage ->
+            val chunk = readChunks[passage.sourceIndex]
+            if (chunk.end <= sourceOffset) return@forEach
+            val local = if (pdfFile != null) pdfSpeech.withinSource(chunk.start, chunk.end).offsetAt(sourceOffset)
+                else (sourceOffset - chunk.start).coerceIn(0, passage.source.length)
+            val offset = rules.transform(passage.source).offsetAt(local)
+            if (offset < passage.spoken.length) return passage.start + offset
+        }
+        return null
     }
 
     private fun activatePassage(passage: ReadingText.Passage) {
@@ -536,9 +571,11 @@ class MainActivity : Activity(), SpeechController.Listener {
         activePassage = passage
         chunkIndex = passage.sourceIndex
         val chunk = readChunks[chunkIndex]
+        readingCursor = chunk.start
         currentPdfSpeech = if (pdfFile != null) pdfSpeech.withinSource(chunk.start, chunk.end) else null
         sourceChunk = passage.source
         spokenChunk = passage.spoken
+        currentPronunciation = rules.transform(sourceChunk)
         if (pdfFile != null) {
             pdfCursor = chunk.start
             prefs.edit().putInt("pdfCursor:${pdfFile!!.name}", chunk.start).apply()
@@ -566,24 +603,43 @@ class MainActivity : Activity(), SpeechController.Listener {
         }
     }
 
-    private fun skip() {
+    private fun skip(paragraph: Boolean) {
         if (!playing) return
-        speech.stop()
         paused = false
-        pauseButton.text = "Pause"
-        chunkIndex++
-        selectedVoice?.let { speakChunk(it) }
+        refreshPlaybackButton()
+        val current = if (pdfFile != null) pdfCursor else readingCursor
+        val target = if (paragraph) {
+            val starts = if (pdfFile != null) pdfImage.pageText.paragraphStarts()
+                else ReadingText.paragraphStarts(readingText())
+            starts.firstOrNull { it > current }
+        } else {
+            val locale = selectedVoice?.let(::speechLocale) ?: Locale.getDefault()
+            if (pdfFile != null) ReadingText.nextSentenceStart(pdfSpeech.text, pdfSpeech.offsetAt(current), locale)
+                ?.let { pdfSpeech.sourceRanges(it, it + 1).firstOrNull()?.first }
+            else ReadingText.nextSentenceStart(readingText(), current, locale)
+        }
+        val offset = target?.let(::spokenOffset)
+        if (offset == null) {
+            speech.stop(preservePrepared = true)
+            finishPage()
+        } else {
+            activatePassage(readingQueue.passageAt(offset)!!)
+            readingCursor = target
+            if (pdfFile != null) pdfCursor = target
+            selectedVoice?.let { speech.speak(readingQueue.text, it, speed, offset) }
+        }
     }
 
-    private fun stopReading() {
+    private fun stopReading(preserveAhead: Boolean = false) {
         playing = false
         paused = false
         currentPdfSpeech = null
+        currentPronunciation = null
         activePassage = null
         readingQueue = ReadingText.Queue("", emptyList())
-        clearFollowingPage()
-        speech.stop()
-        if (::pauseButton.isInitialized) pauseButton.text = "Pause"
+        if (!preserveAhead) clearFollowingPage()
+        speech.stop(preservePrepared = preserveAhead)
+        refreshPlaybackButton()
         if (::editor.isInitialized) clearHighlight()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
@@ -600,7 +656,7 @@ class MainActivity : Activity(), SpeechController.Listener {
         val chunk = readChunks[chunkIndex]
         val localStart = (start - passage.start).coerceAtLeast(0)
         val localEnd = (end - passage.start).coerceAtMost(spokenChunk.length)
-        val sourceRange = ReadingText.sourceRange(sourceChunk, spokenChunk, localStart, localEnd) ?: return
+        val sourceRange = currentPronunciation?.sourceRange(localStart, localEnd) ?: return
         val mapped = currentPdfSpeech
         if (mapped != null) {
             val ranges = mapped.sourceRanges(sourceRange.first, sourceRange.last + 1)
@@ -609,7 +665,10 @@ class MainActivity : Activity(), SpeechController.Listener {
                 pdfCursor = it.first
                 pdfFile?.let { file -> prefs.edit().putInt("pdfCursor:${file.name}", pdfCursor).apply() }
             }
-        } else highlight(chunk.start + sourceRange.first, chunk.start + sourceRange.last + 1, true)
+        } else {
+            readingCursor = chunk.start + sourceRange.first
+            highlight(readingCursor, chunk.start + sourceRange.last + 1, true)
+        }
     }
 
     private fun highlight(start: Int, end: Int, word: Boolean) {
@@ -761,7 +820,7 @@ class MainActivity : Activity(), SpeechController.Listener {
 
     private fun changePage(target: Int) {
         if (pdfBusy || target !in 0 until (pdf?.pageCount ?: 0)) return
-        stopReading()
+        stopReading(preserveAhead = true)
         loadPage(target)
     }
 
@@ -1125,7 +1184,29 @@ class MainActivity : Activity(), SpeechController.Listener {
     }
 
     private fun editRules() {
-        PronunciationDialog.show(this, rules, readingText().take(160)) {
+        PronunciationDialog.show(this, rules, object : PronunciationDialog.Actions {
+            override fun preview(text: String, status: (String) -> Unit, finished: () -> Unit) {
+                stopReading()
+                val voice = selectedVoice
+                if (voice == null) {
+                    status("Choose a voice in the reader first.")
+                    finished()
+                    return
+                }
+                previewStatus = status
+                previewFinished = finished
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                speech.speak(text, voice, speed)
+            }
+
+            override fun stopPreview() {
+                if (previewStatus == null) return
+                speech.stop()
+                previewStatus = null
+                previewFinished = null
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }) {
             stopReading()
             onStatus("Pronunciation rules saved.")
         }
