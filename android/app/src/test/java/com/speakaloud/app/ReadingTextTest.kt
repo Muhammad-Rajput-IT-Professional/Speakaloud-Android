@@ -44,6 +44,19 @@ class ReadingTextTest {
         assertNull(ReadingText.nextSentenceStart(text, text.indexOf("Next"), java.util.Locale.US))
     }
 
+    @Test fun previousSentenceSkipsTheCurrentSentenceAndPreservesRealBoundaries() {
+        val text = "  First sentence. Second " + "word ".repeat(400) + "ends.\n\n Third sentence."
+        val second = text.indexOf("Second")
+        val third = text.indexOf("Third")
+        assertNull(ReadingText.previousSentenceStart(text, 2, java.util.Locale.US))
+        assertNull(ReadingText.previousSentenceStart(text, 8, java.util.Locale.US))
+        assertEquals(2, ReadingText.previousSentenceStart(text, second, java.util.Locale.US))
+        assertEquals(2, ReadingText.previousSentenceStart(text, second + 500, java.util.Locale.US))
+        assertEquals(second, ReadingText.previousSentenceStart(text, third, java.util.Locale.US))
+        assertEquals(second, ReadingText.previousSentenceStart(text, third + 8, java.util.Locale.US))
+        assertNull(ReadingText.previousSentenceStart("", 0, java.util.Locale.US))
+    }
+
     @Test fun continuousQueueKeepsParagraphsAndOriginalSentenceIndicesAfterCursorAndDeletedRules() {
         val text = "Before cursor. Remove.\n\nRead this paragraph. Next sentence!"
         val chunks = ReadingText.chunks(text, locale = java.util.Locale.ENGLISH)

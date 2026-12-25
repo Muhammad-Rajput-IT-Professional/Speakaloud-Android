@@ -170,6 +170,16 @@ class AndroidIntegrationTest {
             assertEquals(text.indexOf("Second"), editor.selectionStart)
             views.single { it.contentDescription == "Skip paragraph" }.performClick()
             assertEquals(text.indexOf("Next"), editor.selectionStart)
+            views.single { it.contentDescription == "Previous sentence" }.performClick()
+            assertEquals(text.indexOf("Second"), editor.selectionStart)
+            views.single { it.contentDescription == "Skip paragraph" }.performClick()
+            views.single { it.contentDescription == "Previous paragraph" }.performClick()
+            assertEquals(0, editor.selectionStart)
+            views.single { it.contentDescription == "Previous sentence" }.performClick()
+            views.single { it.contentDescription == "Previous paragraph" }.performClick()
+            assertEquals(0, editor.selectionStart)
+            assertTrue(field("playing").getBoolean(activity))
+            views.single { it.contentDescription == "Skip paragraph" }.performClick()
             assertEquals(request.text, (field("readingQueue").get(activity) as ReadingText.Queue).text)
             assertSame(request, SpeechController::class.java.getDeclaredField("activeRequest")
                 .apply { isAccessible = true }.get(speech))
@@ -181,6 +191,11 @@ class AndroidIntegrationTest {
             assertEquals(request.text, (field("readingQueue").get(activity) as ReadingText.Queue).text)
             assertSame(request, SpeechController::class.java.getDeclaredField("activeRequest")
                 .apply { isAccessible = true }.get(speech))
+            views.single { it.contentDescription == "Previous sentence" }.performClick()
+            assertEquals(0, field("pdfCursor").getInt(activity))
+            views.single { it.contentDescription == "Previous sentence" }.performClick()
+            assertEquals(0, field("pdfCursor").getInt(activity))
+            assertTrue(field("playing").getBoolean(activity))
             field("pdfFile").set(activity, null)
             editor.setSelection(0)
             MainActivity::class.java.declaredMethods.single { it.name == "readFromCursor" }
@@ -191,7 +206,7 @@ class AndroidIntegrationTest {
             assertEquals(text.indexOf("Last"), field("readingCursor").getInt(activity))
             views.single { it.contentDescription == "Skip paragraph" }.performClick()
             assertFalse(field("playing").getBoolean(activity))
-            views.single { it.contentDescription == "Stop" }.performClick()
+            assertFalse(views.any { it.contentDescription == "Stop" })
         } finally {
             controller.pause().stop().destroy()
         }
@@ -291,20 +306,23 @@ class AndroidIntegrationTest {
         }
     }
 
-    @Test fun speedIsAtTheTopAndPageArrowsAreAtBottomRightOnTabletAndPhone() {
+    @Test fun playbackAndPageArrowsUseOneCompactRowOnTabletAndPhone() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
             MainActivity::class.java.getDeclaredField("pdfControls").apply { isAccessible = true }
+                .get(activity).let { (it as View).visibility = View.VISIBLE }
+            MainActivity::class.java.getDeclaredField("pageLabel").apply { isAccessible = true }
                 .get(activity).let { (it as View).visibility = View.VISIBLE }
             val root = activity.findViewById<ViewGroup>(android.R.id.content)
             val views = descendants(root)
             val speed = views.single { it.contentDescription == "Reading speed" }
             val previous = views.single { it.contentDescription == "Previous PDF page" }
             val next = views.single { it.contentDescription == "Next PDF page" }
+            val pageNumber = views.single { it.contentDescription == "PDF page number; tap to go to a page" }
             val density = activity.resources.displayMetrics.density
             fun position(view: View) = IntArray(2).also { view.getLocationOnScreen(it) }
-            listOf(1280, 384).forEach { widthDp ->
+            listOf(1280, 384, 360).forEach { widthDp ->
                 val width = (widthDp * density).toInt()
                 val height = (800 * density).toInt()
                 root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
@@ -312,10 +330,26 @@ class AndroidIntegrationTest {
                 root.layout(0, 0, width, height)
                 assertTrue(position(speed)[1] + speed.height < position(previous)[1])
                 assertEquals(position(previous)[1], position(next)[1])
-                assertTrue(position(previous)[0] > width * 0.5f)
+                assertTrue(position(previous)[0] <= 8 * density)
                 assertTrue(position(next)[0] + next.width >= width - 8 * density)
                 assertTrue(previous.width >= 48 * density)
                 assertTrue(next.width >= 48 * density)
+                val controls = listOf("Previous paragraph", "Previous sentence", "Read", "Skip sentence", "Skip paragraph")
+                    .map { description -> views.single { it.contentDescription == description } }
+                val play = controls[2]
+                assertEquals(width / 2f, position(play)[0] + play.width / 2f, 2f)
+                controls.zipWithNext().forEach { (left, right) ->
+                    assertTrue(position(left)[0] + left.width <= position(right)[0])
+                    assertEquals(position(left)[1], position(right)[1])
+                }
+                controls.forEach { assertTrue(it.width >= 48 * density) }
+                assertTrue(position(controls.last())[0] + controls.last().width <= width)
+                assertEquals(position(play)[1], position(previous)[1])
+                assertEquals(48 * density, play.parent.let { (it.parent as View).height }.toFloat(), 1f)
+                assertTrue(position(previous)[0] + previous.width <= position(controls.first())[0])
+                assertTrue(position(controls.last())[0] + controls.last().width <= position(next)[0])
+                assertTrue(position(pageNumber)[1] + pageNumber.height <= position(play)[1])
+                assertFalse(views.any { it.contentDescription == "Stop" })
             }
             speed.performClick()
             val dialog = ShadowAlertDialog.getLatestAlertDialog()

@@ -52,7 +52,7 @@ class MainActivity : Activity(), SpeechController.Listener {
     private lateinit var pauseButton: ImageButton
     private lateinit var pageLabel: TextView
     private lateinit var pdfImage: PdfPageView
-    private lateinit var pdfControls: LinearLayout
+    private lateinit var pdfControls: FrameLayout
     private lateinit var formatting: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var speedButton: Button
@@ -86,6 +86,9 @@ class MainActivity : Activity(), SpeechController.Listener {
     private val nextPages = linkedMapOf<Int, NextPage>()
     private val visiblePageLoads = mutableSetOf<Int>()
     private var destroyed = false
+    private var articleCall: okhttp3.Call? = null
+    private var renderedArticle: RenderedArticle? = null
+    private val webArticle = WebArticle()
     private var previewStatus: ((String) -> Unit)? = null
     private var previewFinished: (() -> Unit)? = null
     private var listContinuation: Pair<Int, String>? = null
@@ -154,24 +157,31 @@ class MainActivity : Activity(), SpeechController.Listener {
             ellipsize = android.text.TextUtils.TruncateAt.END
             contentDescription = "Choose voice, provider, language and gender"
         }
-        pdfControls = row(
-            button("<") { changePage(page - 1) }.apply { contentDescription = "Previous PDF page" },
-            label("", 13, Color.LTGRAY).also {
-                pageLabel = it
-                it.gravity = Gravity.CENTER
-                it.minimumHeight = dp(48)
-                it.contentDescription = "PDF page number; tap to go to a page"
-                it.setOnClickListener { goToPage() }
-            },
-            button(">") { changePage(page + 1) }.apply { contentDescription = "Next PDF page" }
-        ).apply { visibility = View.GONE }
+        pageLabel = label("", 13, Color.LTGRAY).apply {
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            setSingleLine()
+            contentDescription = "PDF page number; tap to go to a page"
+            setOnClickListener { goToPage() }
+            visibility = View.GONE
+        }
+        pdfControls = FrameLayout(this).apply {
+            addView(button("<") { changePage(page - 1) }.apply { contentDescription = "Previous PDF page" },
+                FrameLayout.LayoutParams(dp(48), dp(48), Gravity.LEFT))
+            addView(button(">") { changePage(page + 1) }.apply { contentDescription = "Next PDF page" },
+                FrameLayout.LayoutParams(dp(48), dp(48), Gravity.RIGHT))
+            visibility = View.GONE
+        }
         speedButton = button("${"%.2f".format(speed)}x") { chooseSpeed() }.apply {
             contentDescription = "Reading speed"
         }
         val toolbar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(button("Menu") { readerMenu() }, LinearLayout.LayoutParams(dp(64), -1))
-            addView(heading, LinearLayout.LayoutParams(0, -1, 1f))
+            addView(FrameLayout(this@MainActivity).apply {
+                addView(heading, FrameLayout.LayoutParams(-1, -1))
+                addView(pageLabel, FrameLayout.LayoutParams(-1, -1))
+            }, LinearLayout.LayoutParams(0, -1, 1f))
             addView(voicesButton, LinearLayout.LayoutParams(0, -1, 1.4f))
             addView(speedButton, LinearLayout.LayoutParams(dp(64), -1))
         }
@@ -224,6 +234,7 @@ class MainActivity : Activity(), SpeechController.Listener {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                     if (!loading) {
+                        cancelArticleImport()
                         if (before == 0 && count == 1 && s?.getOrNull(start) == '\n') {
                             val previous = s.subSequence(0, start).toString().substringAfterLast('\n')
                             val match = Regex("^(\\s*)(\\u2022|\\d+\\.) (.+)$").matchEntire(previous)
@@ -278,16 +289,21 @@ class MainActivity : Activity(), SpeechController.Listener {
                 refreshPlaybackButton()
             } else readFromCursor()
         })
-        val playback = LinearLayout(this).apply {
+        val navigation = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
+            addView(icon(android.R.drawable.ic_media_previous, "Previous paragraph") { skip(true, backward = true) },
+                LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(icon(android.R.drawable.ic_media_rew, "Previous sentence") { skip(false, backward = true) },
+                LinearLayout.LayoutParams(dp(48), dp(48)))
             addView(pauseButton, LinearLayout.LayoutParams(dp(48), -1))
-            addView(icon(R.drawable.ic_stop, "Stop") { stopReading() }, LinearLayout.LayoutParams(dp(48), -1))
-            addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
             addView(icon(android.R.drawable.ic_media_ff, "Skip sentence") { skip(false) },
                 LinearLayout.LayoutParams(dp(48), -1))
             addView(icon(android.R.drawable.ic_media_next, "Skip paragraph") { skip(true) },
                 LinearLayout.LayoutParams(dp(48), -1))
-            addView(pdfControls, LinearLayout.LayoutParams(dp(176), -1))
+        }
+        val playback = FrameLayout(this).apply {
+            addView(pdfControls, FrameLayout.LayoutParams(-1, dp(48)))
+            addView(navigation, FrameLayout.LayoutParams(dp(240), dp(48), Gravity.CENTER))
         }
         root.addView(playback, LinearLayout.LayoutParams(-1, dp(48)))
         setContentView(root)
@@ -339,6 +355,7 @@ class MainActivity : Activity(), SpeechController.Listener {
 
     private fun receive(incoming: Intent) {
         if (incoming.action !in incomingActions) return
+        cancelArticleImport()
         stopReading()
         when (incoming.action) {
             Intent.ACTION_PROCESS_TEXT -> acceptText(incoming.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString())
@@ -347,10 +364,64 @@ class MainActivity : Activity(), SpeechController.Listener {
                     @Suppress("DEPRECATION")
                     val uri = incoming.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
                     uri?.let { importDocument(it, true) }
-                } else acceptText(incoming.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
+                } else {
+                    val text = incoming.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+                    val url = WebArticle.sharedUrl(text)
+                    if (url != null) importArticle(url) else acceptText(text)
+                }
             }
             Intent.ACTION_VIEW -> incoming.data?.let { importDocument(it, incoming.type == "application/pdf") }
         }
+    }
+
+    private fun cancelArticleImport() {
+        val call = articleCall ?: return
+        call.cancel()
+        articleCall = null
+        renderedArticle?.close()
+        renderedArticle = null
+        if (!destroyed) onStatus("Article import cancelled.")
+    }
+
+    private fun importArticle(url: okhttp3.HttpUrl) {
+        cancelArticleImport()
+        val call = webArticle.newCall(url)
+        articleCall = call
+        onStatus("Loading article text...")
+        documents.execute {
+            val result = runCatching { call.execute().use(WebArticle::readResponse) }
+            main.post {
+                if (destroyed || articleCall !== call) return@post
+                val error = result.exceptionOrNull()
+                if (error is WebArticle.HttpFailure && error.status == 403 || error is WebArticle.Unavailable) {
+                    onStatus("Loading article with Android's webpage renderer...")
+                    try {
+                        renderedArticle = RenderedArticle(this, documents) { rendered ->
+                            if (!destroyed && articleCall === call) finishArticleImport(rendered)
+                        }
+                        renderedArticle!!.load(url.toString())
+                    } catch (failure: Exception) {
+                        finishArticleImport(Result.failure(failure))
+                    }
+                } else finishArticleImport(result)
+            }
+        }
+    }
+
+    private fun finishArticleImport(result: Result<WebArticle.Article>) {
+        articleCall = null
+        renderedArticle?.close()
+        renderedArticle = null
+        result.fold({ article ->
+            acceptText(article.text)
+            onStatus("Article imported. Tap Read to listen.")
+        }, { error ->
+            val message = if (error is WebArticle.HttpFailure && error.status == 403)
+                "This website blocks article downloads from Speakaloud. In Firefox, select the article text " +
+                    "and share it to Speakaloud, or copy and paste it into Notes."
+            else "Cannot import article: ${error.message}"
+            onError(message)
+        })
     }
 
     private fun acceptText(text: String?) {
@@ -371,6 +442,7 @@ class MainActivity : Activity(), SpeechController.Listener {
     }
 
     private fun showNotes() {
+        cancelArticleImport()
         stopReading()
         closePdf()
         pdfFile = null
@@ -378,6 +450,8 @@ class MainActivity : Activity(), SpeechController.Listener {
         pdfImage.clear()
         pdfImage.visibility = View.GONE
         pdfControls.visibility = View.GONE
+        pageLabel.visibility = View.GONE
+        heading.visibility = View.VISIBLE
         scroll.visibility = View.VISIBLE
         formatting.visibility = View.VISIBLE
         editor.setTextIsSelectable(false)
@@ -603,23 +677,31 @@ class MainActivity : Activity(), SpeechController.Listener {
         }
     }
 
-    private fun skip(paragraph: Boolean) {
+    private fun skip(paragraph: Boolean, backward: Boolean = false) {
         if (!playing) return
-        paused = false
-        refreshPlaybackButton()
         val current = if (pdfFile != null) pdfCursor else readingCursor
         val target = if (paragraph) {
             val starts = if (pdfFile != null) pdfImage.pageText.paragraphStarts()
                 else ReadingText.paragraphStarts(readingText())
-            starts.firstOrNull { it > current }
+            if (backward) {
+                val currentStart = starts.lastOrNull { it <= current }
+                currentStart?.let { start -> starts.lastOrNull { it < start } }
+            } else starts.firstOrNull { it > current }
         } else {
             val locale = selectedVoice?.let(::speechLocale) ?: Locale.getDefault()
-            if (pdfFile != null) ReadingText.nextSentenceStart(pdfSpeech.text, pdfSpeech.offsetAt(current), locale)
-                ?.let { pdfSpeech.sourceRanges(it, it + 1).firstOrNull()?.first }
-            else ReadingText.nextSentenceStart(readingText(), current, locale)
+            val text = if (pdfFile != null) pdfSpeech.text else readingText()
+            val sourceOffset = if (pdfFile != null) pdfSpeech.offsetAt(current) else current
+            val start = if (backward) ReadingText.previousSentenceStart(text, sourceOffset, locale)
+                else ReadingText.nextSentenceStart(text, sourceOffset, locale)
+            if (pdfFile != null) start?.let { pdfSpeech.sourceRanges(it, it + 1).firstOrNull()?.first }
+            else start
         }
+        if (backward && target == null) return
+        paused = false
+        refreshPlaybackButton()
         val offset = target?.let(::spokenOffset)
         if (offset == null) {
+            if (backward) return
             speech.stop(preservePrepared = true)
             finishPage()
         } else {
@@ -733,6 +815,7 @@ class MainActivity : Activity(), SpeechController.Listener {
     }
 
     private fun importDocument(uri: Uri, isPdf: Boolean) {
+        cancelArticleImport()
         if (uri.scheme != "content") {
             onError("Open documents using Android's file picker.")
             return
@@ -777,6 +860,7 @@ class MainActivity : Activity(), SpeechController.Listener {
     }
 
     private fun openPdf(file: File, initialPage: Int = 0) {
+        cancelArticleImport()
         saveDraft()
         stopReading()
         closePdf()
@@ -803,6 +887,8 @@ class MainActivity : Activity(), SpeechController.Listener {
                         contents = outline
                         page = initialPage.coerceIn(0, opened.pageCount - 1)
                         pdfControls.visibility = View.VISIBLE
+                        pageLabel.visibility = View.VISIBLE
+                        heading.visibility = View.GONE
                         pdfImage.visibility = View.VISIBLE
                         loadPage(page)
                     }
@@ -1219,6 +1305,7 @@ class MainActivity : Activity(), SpeechController.Listener {
 
     override fun onDestroy() {
         destroyed = true
+        cancelArticleImport()
         main.removeCallbacksAndMessages(null)
         speech.close()
         pdfImage.clear()

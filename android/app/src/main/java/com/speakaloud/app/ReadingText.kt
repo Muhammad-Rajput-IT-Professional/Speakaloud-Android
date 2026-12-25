@@ -16,6 +16,23 @@ object ReadingText {
         return next.takeIf { it < text.length }
     }
 
+    fun previousSentenceStart(text: String, offset: Int, locale: Locale): Int? {
+        if (offset !in 0..text.length) return null
+        val sentences = BreakIterator.getSentenceInstance(locale).apply { setText(text) }
+        var boundary = sentences.first()
+        var previous: Int? = null
+        while (boundary != BreakIterator.DONE && boundary < text.length) {
+            var start = boundary
+            while (start < text.length && text[start].isWhitespace()) start++
+            val end = sentences.next()
+            if (start > offset) return previous
+            if (end == BreakIterator.DONE || offset < end) return previous
+            if (start < text.length) previous = start
+            boundary = end
+        }
+        return previous
+    }
+
     data class Chunk(val start: Int, val end: Int)
     data class Passage(val sourceIndex: Int, val start: Int, val source: String, val spoken: String) {
         val end: Int get() = start + spoken.length
